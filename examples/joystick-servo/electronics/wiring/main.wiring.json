@@ -1,0 +1,51 @@
+{
+ "name": "main",
+ "revision": 9,
+ "board": "uno",
+ "parts": [
+  {
+   "id": "uno",
+   "type": "wokwi-arduino-uno"
+  },
+  {
+   "id": "sg90",
+   "type": "wokwi-servo"
+  },
+  {
+   "id": "stick",
+   "type": "wokwi-analog-joystick"
+  }
+ ],
+ "wires": [
+  {
+   "id": "w1",
+   "from": "uno:9",
+   "to": "sg90:PWM"
+  },
+  {
+   "id": "w2",
+   "from": "stick:HORZ",
+   "to": "uno:A0"
+  },
+  {
+   "id": "w3",
+   "from": "stick:VERT",
+   "to": "uno:A1"
+  },
+  {
+   "id": "w4",
+   "from": "stick:SEL",
+   "to": "uno:2"
+  },
+  {
+   "id": "w5",
+   "from": "stick:VCC",
+   "to": "uno:5V"
+  },
+  {
+   "id": "w6",
+   "from": "stick:GND",
+   "to": "uno:GND.1"
+  }
+ ]
+}
