@@ -65,3 +65,41 @@ def test_band_work_matches_neo_hookean_integral():
     assert abs(W_run / W_analytic - 1) < 0.002
     v = np.hypot(np.array(res["series"]["bvx"]["v"]), np.array(res["series"]["bvz"]["v"]))
     assert v.max() > 2.0
+
+
+def test_gas_piston_inert_follows_reversible_adiabat():
+    gp = importlib.import_module("gas_piston")
+    spec = gp.spec()
+    spec["studies"][0]["reactors"][0]["initial"]["p"] = "5 atm"
+    asm, res = run_spec(spec, "inert")
+    assert res["status"] == "ok", res["checks"]
+    p = np.array(res["series"]["pg"]["v"])
+    V = np.array(res["series"]["Vg"]["v"])
+    import ruamel.yaml  # noqa: F401  before cantera (CPython 3.14)
+    import cantera as ct
+    # Reference: Cantera's exact isentrope (constant entropy) from the run's own first state.
+    # p*V^gamma with a constant gamma is NOT exact here: N2 cools to ~130 K and gamma drifts
+    # 1.4005 -> 1.4123, which alone made a 1.2 % difference (measured, then corrected).
+    T = np.array(res["series"]["Tg"]["v"])
+    g = ct.Solution("gri30.yaml")
+    g.TPX = T[1], p[1], "N2:1"
+    k = len(p) - 1
+    g.SV = g.s, g.v * V[k] / V[1]
+    p_ad = g.P
+    print(f"\ninert N2: V {V[1] * 1e6:.3f} -> {V[k] * 1e6:.3f} cm^3, p {p[k] / 1e5:.4f} bar vs isentrope {p_ad / 1e5:.4f} bar")
+    assert V[k] > 1.5 * V[1]  # it really expanded
+    assert abs(p[k] / p_ad - 1) < 0.002
+
+
+def test_gas_piston_burn_ignites_and_kicks():
+    gp = importlib.import_module("gas_piston")
+    spec = gp.spec()
+    burn = spec["studies"][1]
+    burn["quantities"].append({"name": "vel_p", "kind": "scalar", "unit": "m/s"})
+    burn["equations"].append({"id": "v", "kind": "algebraic", "expr": "vel_p = vel(piston/cylinder)"})
+    burn["time"]["end"] = "12 ms"
+    asm, res = run_spec(spec, "burn")
+    assert res["status"] == "ok", res["checks"]
+    T = np.array(res["series"]["Tg"]["v"])
+    v = np.array(res["series"]["vel_p"]["v"])
+    assert T.max() > 2500 and v.max() > 2.0, (T.max(), v.max())

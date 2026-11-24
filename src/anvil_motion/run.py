@@ -193,7 +193,8 @@ class ReactorBlock:
     def state(self) -> dict:
         if self.r is None:  # before start(): the initial mixture; its volume is not known yet
             return {"p": self.gas.P, "T": self.gas.T, "V": 0.0}
-        return {"p": self.r.thermo.P, "T": self.r.thermo.T, "V": self.r.volume}
+        ph = self.r.phase  # "thermo" is deprecated after Cantera 3.2
+        return {"p": ph.P, "T": ph.T, "V": self.r.volume}
 
     def step(self, V_new: float, Q_loss: float, dt: float):
         if V_new <= 0:

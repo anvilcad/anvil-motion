@@ -31,6 +31,7 @@ dev = [
     "coacd>=1.0.14",
     "manifold3d>=3.5.5",
     "pytest>=9.2.0",
+    "pyyaml>=6.0.4",
     "trimesh>=5.2.2",
 ]
 
