@@ -117,3 +117,26 @@ def test_batch_step_and_replay_after_a_change(tmp_path):
                       f"t {res2['inputs'][0]['t_sim']:.4f} s; final angle {res['series']['ang']['v'][-1]:.4f} vs "
                       f"{res2['series']['ang']['v'][-1]:.4f} rad")
     asyncio.run(main())
+
+
+def test_convergence_rerun_replays_the_live_inputs(tmp_path):
+    """anvil-19: a live input in the first 0.5 s made exchange_convergence fail at 83.6 %, because
+    the rerun did not have the input. The same happens with time_convergence on a study control."""
+    sp = spec()
+    sp["studies"][0]["checks"] = ["units", "energy_balance", "time_convergence"]
+
+    async def main():
+        svc = Service(None, tmp_path / "runs")
+        port = free_port()
+        async with serve(svc.connection, "127.0.0.1", port):
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2 ** 28) as ws:
+                c = Client(ws)
+                await c.call("assembly.load", spec=sp, runs_dir=str(tmp_path / "rec"))
+                st = (await c.call("run.start", study="steer", interactive=True))["result"]
+                await asyncio.sleep(0.15)
+                await c.call("run.input", run_id=st["run_id"], control="target", value=-40)
+                done = await c.wait_any(("motion.done",), timeout=30)
+                tc = next(x for x in done["params"]["checks"] if x["name"] == "time_convergence")
+                print(f"\ntime_convergence with a live input: {tc['status']}: {tc['detail']}")
+                assert tc["status"] == "pass", tc
+    asyncio.run(main())

@@ -546,7 +546,9 @@ class Run:
                 raise RunError(f"couple.service {c.couple.get('service')!r}: only anvil-circuits", "validation")
             link = CircuitsLink(c.couple)
             await link.start()
-            one_way = not any(a.kind == "input" for a in c.applies) and not self.opts.interactive
+            # board inputs (live, or replayed from a recorded run) need the two-way path: one-way never sends any
+            replays_board = any(e.get("kind") == "board" for e in (self.opts.replay or []))
+            one_way = not any(a.kind == "input" for a in c.applies) and not self.opts.interactive and not replays_board
             if one_way:
                 link.start_chunk(c.dt if not self.opts.dt else self.opts.dt)
                 notes.append(f"firmware coupling: one-way (no inputs to the firmware), {link.CHUNK * 1e3:.0f} ms chunks "
@@ -893,9 +895,12 @@ class Run:
             keys = c.alg_names + c.y_names or [i.label for i in c.inputs]
             if "time_convergence" in c.checks:
                 t0c = time.perf_counter()
+                # The rerun replays this run's inputs at the same simulated times: without them, a button
+                # pressed live would make the comparison measure the press, not the time step (anvil-19).
                 fine = await Run(self.run_id + "-dt2", self.built, c, self.seats, self.surfaces,
                                  RunOptions(realtime=False, dt=dt / 2, t_end=t_end, checks=False,
-                                            exchange=(n_ex * dt if link and not one_way else None))).execute()
+                                            exchange=(n_ex * dt if link and not one_way else None),
+                                            replay=list(self.input_log))).execute()
                 if fine.get("status") == "error":
                     checks.append({"name": "time_convergence", "status": "error",
                                    "detail": f"the dt/2 rerun failed: {(fine.get('error') or {}).get('message')}"})
@@ -911,7 +916,8 @@ class Run:
                 t_w = min(0.5, t_end)
                 t0c = time.perf_counter()
                 lock = await Run(self.run_id + "-ex1", self.built, c, self.seats, self.surfaces,
-                                 RunOptions(realtime=False, dt=dt, t_end=t_w, checks=False, exchange=dt)).execute()
+                                 RunOptions(realtime=False, dt=dt, t_end=t_w, checks=False, exchange=dt,
+                                            replay=list(self.input_log))).execute()
                 if lock.get("status") == "error":
                     checks.append({"name": "exchange_convergence", "status": "error",
                                    "detail": f"the lockstep rerun failed: {(lock.get('error') or {}).get('message')}"})
