@@ -109,3 +109,34 @@ def test_engine_plane_format_is_normalised():
     f = normalise_faces([{"ref": "p", "index": 3, "type": "plane", "origin": [0, 0, 0], "normal": [0, 0, 1],
                           "x_dir": [1, 0, 0], "extent": [-1, -2, 1, 2]}])[0]
     assert f["u"] == [1, 0, 0] and f["extent"] == [[-1, 1], [-2, 2]]
+
+
+# The engine's own records for anvil-19's block (10 mm bore) and 9.9 mm headed pin (anvil 2facf67),
+# cylinders exactly as fetched; the two flat faces reconstructed from their names and the geometry.
+ENGINE_BLOCK = [
+    {"ref": "h1.wall", "type": "cylinder", "origin": [0, 0, 0.02006], "axis": [0, 0, 1], "radius": 0.005,
+     "axial_range": [-0.02006, -6e-05], "inner": True},
+    {"ref": "e1.top", "type": "plane", "origin": [0, 0, 0.02], "normal": [0, 0, 1], "x_dir": [1, 0, 0],
+     "extent": [-0.02, -0.02, 0.02, 0.02]},
+]
+ENGINE_PIN = [
+    {"ref": "e2.side.0", "type": "cylinder", "origin": [0, 0, 0.03], "axis": [0, 0, -1], "radius": 0.008,
+     "axial_range": [-0.003, 0.0], "inner": False},
+    {"ref": "e1.side.0", "type": "cylinder", "origin": [0, 0, 0], "axis": [0, 0, -1], "radius": 0.00495,
+     "axial_range": [-0.03, 0.0], "inner": False},
+    {"ref": "e2.bottom", "type": "plane", "origin": [0, 0, 0.03], "normal": [0, 0, -1], "x_dir": [1, 0, 0],
+     "extent": [-0.008, -0.008, 0.008, 0.008]},
+]
+
+
+def test_snap_prefers_the_bore_then_seats_the_head():
+    from anvil_motion.engine import normalise_faces
+    from anvil_motion.seats import snap
+    faces = {"block": normalise_faces(ENGINE_BLOCK), "pin": normalise_faces(ENGINE_PIN)}
+    new, on = snap("pin", Pose([0.002, 0.001, -0.007]), faces, {"block": Pose()})
+    assert np.allclose(new.p, [0, 0, -0.01], atol=1e-9), new.p  # on the axis, head flush on the top face
+    assert {"instance": "block", "face": "h1.wall"} in on and {"instance": "block", "face": "e1.top"} in on
+    seats, _ = recognise({"block": Pose(), "pin": new}, faces, ["block"])
+    assert [s.kind for s in seats] == ["cylindrical"]  # the head stops it going down; it can lift out
+    lim = seats[0].limits
+    assert min(abs(lim["min"]), abs(lim["max"])) < 1e-9

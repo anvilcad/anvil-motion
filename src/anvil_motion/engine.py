@@ -64,7 +64,9 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
         if project:
             await call("project.open", path=project)
         doc = await call("project.get")
-        asm = await call("assembly.get")
+        got = await call("assembly.get")
+        asm = got.get("assembly", got) if isinstance(got, dict) else {}  # reply is {assembly, warnings?} (anvil-f8)
+        engine_warnings = got.get("warnings", []) if isinstance(got, dict) else []
         parts: dict[str, dict] = {}
         for inst in asm.get("instances", []):
             pid = inst["part"]
@@ -76,7 +78,8 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
         spec = {"name": (doc or {}).get("name", "assembly"), "revision": asm.get("revision", 0),
                 "instances": [{**{k: v for k, v in i.items()}, **parts[i["part"]]} for i in asm.get("instances", [])],
                 "surfaces": asm.get("surfaces", []),
-                "studies": [s for s in (doc or {}).get("studies", []) if s.get("kind") == "motion"]}
+                "studies": [s for s in (doc or {}).get("studies", []) if s.get("kind") == "motion"],
+                "engine_warnings": engine_warnings}
         return spec, (doc or {}).get("path")
     finally:
         await ws.close()

@@ -174,24 +174,33 @@ class ReactorBlock:
     def start(self, V0: float):
         if V0 <= 0:
             raise RunError(f"reactor {self.id}: initial volume {V0} m^3 is not positive", "validation")
-        self.r = self.ct.IdealGasReactor(self.gas, volume=V0, clone=False)
-        self.net = self.ct.ReactorNet([self.r])
+        ct = self.ct
+        self.r = ct.IdealGasReactor(self.gas, volume=V0, clone=False)
+        amb = ct.Solution(self.gas.source) if hasattr(self.gas, "source") else ct.Solution("gri30.yaml")
+        self.env = ct.Reservoir(amb, clone=False)
+        # The piston is a wall of area 1 m^2 whose velocity is the volume rate, steered so the
+        # reactor's volume lands on the mechanism's volume at the end of every step. Cantera then
+        # does the p dV work and the kinetics in one CVODES integration that keeps its history
+        # (re-initialising per step cost 4.8 ms per 0.1 ms step: measured, 0.02x real time).
+        self._vdot = 0.0
+        self._q = 0.0
+        self.wall = ct.Wall(self.r, self.env, A=1.0)
+        self.wall.velocity = lambda t: self._vdot
+        self.wall.heat_flux = lambda t: self._q
+        self.net = ct.ReactorNet([self.r])
         self.t = 0.0
 
     def state(self) -> dict:
+        if self.r is None:  # before start(): the initial mixture; its volume is not known yet
+            return {"p": self.gas.P, "T": self.gas.T, "V": 0.0}
         return {"p": self.r.thermo.P, "T": self.r.thermo.T, "V": self.r.volume}
 
     def step(self, V_new: float, Q_loss: float, dt: float):
-        g = self.r.thermo
-        mass = self.r.mass
-        V_old = self.r.volume
         if V_new <= 0:
             raise RunError(f"reactor {self.id}: volume went to {V_new} m^3", "solver")
-        u = g.int_energy_mass - (g.P * (V_new - V_old) + Q_loss * dt) / mass
-        g.UV = u, V_new / mass
-        self.r.volume = V_new
-        self.r.syncState()
-        self.net.reinitialize()
+        # Cantera: positive wall velocity moves the wall into the right side (the reactor grows).
+        self._vdot = (V_new - self.r.volume) / dt
+        self._q = Q_loss  # heat flux from left (reactor) to right (ambient), W over 1 m^2
         self.t += dt
         self.net.advance(self.t)
 
@@ -563,6 +572,8 @@ class Run:
                             poses[i] = {"pos": cur[:3].tolist(), "quat": cur[3:].tolist()}
                     last_poses = {i: np.concatenate([d.xpos[bid], d.xquat[bid]]) for i, bid in zip(insts, bids)}
                     await self.notify("motion.frame", {"run_id": self.run_id, "frame": frame_no, "t_sim": d.time,
+                                                       "progress": min(1.0, d.time / t_end),
+                                                       "eta_s": (time.perf_counter() - wall0) * (t_end - d.time) / max(d.time, 1e-9),
                                                        "poses": poses,
                                                        "values": {s["name"]: v for s, v in zip(c.series(), vals)} if c else {}})
                 if self.opts.realtime:

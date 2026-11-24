@@ -1,0 +1,349 @@
+{
+ "name": "gas-piston",
+ "revision": 1,
+ "instances": [
+  {
+   "id": "cylinder",
+   "pose": {
+    "pos": [
+     0,
+     0,
+     0
+    ],
+    "quat": [
+     1,
+     0,
+     0,
+     0
+    ]
+   },
+   "mass": 0.243,
+   "com": [
+    0,
+    0,
+    0.05
+   ],
+   "inertia": [
+    [
+     0.00022072500000000004,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.00022072500000000004,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     3.645e-05
+    ]
+   ],
+   "grounded": true,
+   "faces": [
+    {
+     "ref": "bore",
+     "type": "cylinder",
+     "origin": [
+      0,
+      0,
+      0
+     ],
+     "axis": [
+      0,
+      0,
+      1
+     ],
+     "radius": 0.01,
+     "axial_range": [
+      0.0,
+      0.1
+     ],
+     "inner": true
+    }
+   ],
+   "friction": 0.5
+  },
+  {
+   "id": "piston",
+   "pose": {
+    "pos": [
+     0,
+     0,
+     0.02
+    ],
+    "quat": [
+     1,
+     0,
+     0,
+     0
+    ]
+   },
+   "mass": 0.05,
+   "com": [
+    0,
+    0,
+    0
+   ],
+   "inertia": [
+    [
+     2.916666666666667e-06,
+     0,
+     0
+    ],
+    [
+     0,
+     2.916666666666667e-06,
+     0
+    ],
+    [
+     0,
+     0,
+     2.5e-06
+    ]
+   ],
+   "faces": [
+    {
+     "ref": "skirt",
+     "type": "cylinder",
+     "origin": [
+      0,
+      0,
+      0
+     ],
+     "axis": [
+      0,
+      0,
+      1
+     ],
+     "radius": 0.00995,
+     "axial_range": [
+      -0.01,
+      0.01
+     ],
+     "inner": false
+    }
+   ]
+  }
+ ],
+ "surfaces": [],
+ "studies": [
+  {
+   "id": "inert",
+   "kind": "motion",
+   "question": "Reversible adiabatic check: nitrogen at 1 atm, no reaction",
+   "constants": [
+    {
+     "name": "A",
+     "value": "pi * (0.01 m)^2",
+     "source": "bore radius in the geometry (20 mm bore)"
+    },
+    {
+     "name": "h0",
+     "value": "0.01 m",
+     "source": "gas column under the piston at the start (geometry)"
+    },
+    {
+     "name": "p_atm",
+     "value": "101325 Pa",
+     "source": "standard atmosphere (ISO 2533)"
+    }
+   ],
+   "reactors": [
+    {
+     "id": "gas",
+     "mechanism": "gri30.yaml",
+     "initial": {
+      "composition": "N2:1",
+      "T": "300 K",
+      "p": "5 atm"
+     },
+     "volume": "A * (h0 + pos(piston/cylinder))"
+    }
+   ],
+   "quantities": [
+    {
+     "name": "F",
+     "kind": "scalar",
+     "unit": "N"
+    },
+    {
+     "name": "x",
+     "kind": "scalar",
+     "unit": "m"
+    },
+    {
+     "name": "pg",
+     "kind": "scalar",
+     "unit": "Pa"
+    },
+    {
+     "name": "Tg",
+     "kind": "scalar",
+     "unit": "K"
+    },
+    {
+     "name": "Vg",
+     "kind": "scalar",
+     "unit": "m^3"
+    }
+   ],
+   "equations": [
+    {
+     "id": "push",
+     "kind": "algebraic",
+     "expr": "F = (gas.p - p_atm) * A"
+    },
+    {
+     "id": "x",
+     "kind": "algebraic",
+     "expr": "x = pos(piston/cylinder)"
+    },
+    {
+     "id": "pg",
+     "kind": "algebraic",
+     "expr": "pg = gas.p"
+    },
+    {
+     "id": "Tg",
+     "kind": "algebraic",
+     "expr": "Tg = gas.T"
+    },
+    {
+     "id": "Vg",
+     "kind": "algebraic",
+     "expr": "Vg = gas.V"
+    }
+   ],
+   "apply": [
+    {
+     "force": "F",
+     "on": "piston/cylinder"
+    }
+   ],
+   "time": {
+    "end": "20 ms",
+    "dt": "0.05 ms"
+   },
+   "checks": [
+    "units",
+    "energy_balance"
+   ],
+   "requirements": []
+  },
+  {
+   "id": "burn",
+   "kind": "motion",
+   "question": "How hard does an autoigniting stoichiometric methane-air charge kick a 50 g piston?",
+   "constants": [
+    {
+     "name": "A",
+     "value": "pi * (0.01 m)^2",
+     "source": "bore radius in the geometry (20 mm bore)"
+    },
+    {
+     "name": "h0",
+     "value": "0.01 m",
+     "source": "gas column under the piston at the start (geometry)"
+    },
+    {
+     "name": "p_atm",
+     "value": "101325 Pa",
+     "source": "standard atmosphere (ISO 2533)"
+    }
+   ],
+   "reactors": [
+    {
+     "id": "gas",
+     "mechanism": "gri30.yaml",
+     "initial": {
+      "composition": "CH4:1, O2:2, N2:7.52",
+      "T": "1400 K",
+      "p": "1 atm"
+     },
+     "volume": "A * (h0 + pos(piston/cylinder))"
+    }
+   ],
+   "quantities": [
+    {
+     "name": "F",
+     "kind": "scalar",
+     "unit": "N"
+    },
+    {
+     "name": "x",
+     "kind": "scalar",
+     "unit": "m"
+    },
+    {
+     "name": "pg",
+     "kind": "scalar",
+     "unit": "Pa"
+    },
+    {
+     "name": "Tg",
+     "kind": "scalar",
+     "unit": "K"
+    },
+    {
+     "name": "Vg",
+     "kind": "scalar",
+     "unit": "m^3"
+    },
+    {
+     "name": "vel_p",
+     "kind": "scalar",
+     "unit": "m/s"
+    }
+   ],
+   "equations": [
+    {
+     "id": "push",
+     "kind": "algebraic",
+     "expr": "F = (gas.p - p_atm) * A"
+    },
+    {
+     "id": "x",
+     "kind": "algebraic",
+     "expr": "x = pos(piston/cylinder)"
+    },
+    {
+     "id": "pg",
+     "kind": "algebraic",
+     "expr": "pg = gas.p"
+    },
+    {
+     "id": "Tg",
+     "kind": "algebraic",
+     "expr": "Tg = gas.T"
+    },
+    {
+     "id": "Vg",
+     "kind": "algebraic",
+     "expr": "Vg = gas.V"
+    },
+    {
+     "id": "v",
+     "kind": "algebraic",
+     "expr": "vel_p = vel(piston/cylinder)"
+    }
+   ],
+   "apply": [
+    {
+     "force": "F",
+     "on": "piston/cylinder"
+    }
+   ],
+   "time": {
+    "end": "20 ms",
+    "dt": "0.05 ms"
+   },
+   "checks": [
+    "units",
+    "energy_balance"
+   ],
+   "requirements": []
+  }
+ ]
+}

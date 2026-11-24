@@ -124,7 +124,7 @@ def _cyl_pair(f: Face, g: Face):
     lo, hi = max(s1[0], s2[0]), min(s1[1], s2[1])
     if hi - lo <= 1e-6:
         return None
-    return clr, f.d["o"], a1, (lo, hi)
+    return clr, f.d["o"], a1, (lo, hi), (float(s1[0]), float(s1[1])), (float(s2[0]), float(s2[1]))
 
 
 def _plane_contact(f: Face, g: Face) -> bool:
@@ -222,10 +222,10 @@ def _classify(a: str, b: str, fd: dict) -> Seat | None:
 
     if fd["cyl"]:
         # Merge coaxial pairs (a shaft in two bearings is one hinge).
-        x, y, (clr, o, ax, (lo, hi)) = fd["cyl"][0]
+        x, y, (clr, o, ax, (lo, hi), s1, s2) = fd["cyl"][0]
         lo_all, hi_all = lo, hi
         faces = []
-        for x2, y2, (c2, o2, ax2, (l2, h2)) in fd["cyl"]:
+        for x2, y2, (c2, o2, ax2, (l2, h2), _s1, _s2) in fd["cyl"]:
             faces += [ref(x2), ref(y2)]
             clr = min(clr, c2)
         mid = o + ax * (lo_all + hi_all) / 2
@@ -239,9 +239,19 @@ def _classify(a: str, b: str, fd: dict) -> Seat | None:
             seat.notes.append(f"press fit: {(-clr) * 1e6:.0f} um interference; treated as fixed")
         elif len(sides) < 2:
             seat.kind = "cylindrical"
-            # Moving part's shaft may slide while it stays engaged: the overlap is the travel.
-            seat.limits = {"min": float(lo_all - (lo_all + hi_all) / 2) if 1 not in sides else 0.0,
-                           "max": float(hi_all - (lo_all + hi_all) / 2) if -1 not in sides else 0.0}
+            # Travel along the axis, in f's axis coordinate, from where it sits now: a shaft inside
+            # its bore may slide until it reaches either end of the bore (a piston); one that is only
+            # partly in may slide until it disengages. A stop on one side holds that side at 0.
+            if x.inst != b:  # coordinates are of the shaft's axis; the moving part may be the bore
+                s1, s2 = s2, s1
+            lo_t = min(0.0, s2[0] - s1[0])
+            hi_t = max(0.0, s2[1] - s1[1])
+            if hi_t - lo_t < 1e-9:  # partly engaged: slide out until disengaged
+                lo_t, hi_t = s2[0] - s1[1], s2[1] - s1[0]
+            sgn = 1.0 if np.dot(ax, seat.frame.rot([0, 0, 1])) > 0 else -1.0
+            lo_t, hi_t = sorted((sgn * lo_t, sgn * hi_t))
+            seat.limits = {"min": float(lo_t) if 1 not in sides else 0.0,
+                           "max": float(hi_t) if -1 not in sides else 0.0}
             seat.notes.append("no axial stop on " + ("either side" if not sides else "one side") +
                               "; it slides along the axis and disengages at the end of the overlap")
         if clr > 0:
@@ -312,14 +322,27 @@ def _rot_between(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 def snap(moving: str, pose: Pose, faces: dict[str, list[dict]], poses: dict[str, Pose]) -> tuple[Pose, list[dict]] | None:
     """The nearest seated pose for `moving` dropped at `pose`, or None.
 
-    Candidates: shaft/bore pairs whose radii fit (strict), axes within 10 deg and 5 mm;
-    ball/socket within 5 mm; flat faces facing each other within 10 deg and 5 mm (flush).
-    The best candidate is the one needing the smallest move. Its snapped pose aligns the
-    axes (or faces) exactly and keeps the dragged position along the free direction.
+    Pass 1: a shaft/bore or ball/socket pair that fits (strict radii; axes within 10 deg and
+    5 mm) wins over any flat pair: it is what makes a joint. Pass 2, from that pose: a flat
+    face pair whose normal runs along the axis and lies within 5 mm slides the part along the
+    axis until flush (a pin's head on the block). With no round pair, the nearest flat pair
+    snaps flush on its own.
     """
-    from .spatial import quat_mul
+    first = _snap_best(moving, pose, faces, poses, kinds=("round",))
+    if first is None:
+        return _snap_best(moving, pose, faces, poses, kinds=("plane",))
+    new, on, axis = first
+    if axis is not None:
+        flush = _snap_best(moving, new, faces, poses, kinds=("plane",), along=axis)
+        if flush is not None:
+            new, on2, _ = flush
+            on = on + on2
+    return new, on
+
+
+def _snap_best(moving, pose, faces, poses, kinds, along=None):
+    best = None  # (cost, Pose, seated_on, axis)
     mine = world_faces(moving, pose, faces.get(moving, []))
-    best = None  # (cost, Pose, seated_on)
     for other, op in poses.items():
         if other == moving:
             continue
@@ -327,7 +350,7 @@ def snap(moving: str, pose: Pose, faces: dict[str, list[dict]], poses: dict[str,
         for f in mine:
             for g in theirs:
                 cand = None
-                if f.type == "cylinder" and g.type == "cylinder" and f.d["inner"] != g.d["inner"]:
+                if "round" in kinds and f.type == "cylinder" and g.type == "cylinder" and f.d["inner"] != g.d["inner"]:
                     shaft, bore = (f, g) if not f.d["inner"] else (g, f)
                     clr = bore.d["r"] - shaft.d["r"]
                     if not (-PRESS_MAX <= clr <= FIT_MAX):
@@ -348,17 +371,19 @@ def snap(moving: str, pose: Pose, faces: dict[str, list[dict]], poses: dict[str,
                     if np.linalg.norm(shift) > CAPTURE_DIST:
                         continue
                     new = Pose(new.p + shift, new.q)
-                    cand = (np.linalg.norm(shift) + 0.01 * ang, new)
-                elif f.type == "sphere" and g.type == "sphere" and f.d["inner"] != g.d["inner"]:
+                    cand = (np.linalg.norm(shift) + 0.01 * ang, new, a_o)
+                elif "round" in kinds and f.type == "sphere" and g.type == "sphere" and f.d["inner"] != g.d["inner"]:
                     clr = (g.d["r"] - f.d["r"]) if g.d["inner"] else (f.d["r"] - g.d["r"])
                     if not (-PRESS_MAX <= clr <= FIT_MAX):
                         continue
                     shift = g.d["c"] - f.d["c"]
                     if np.linalg.norm(shift) > CAPTURE_DIST:
                         continue
-                    cand = (float(np.linalg.norm(shift)), Pose(pose.p + shift, pose.q))
-                elif f.type == "plane" and g.type == "plane":
+                    cand = (float(np.linalg.norm(shift)), Pose(pose.p + shift, pose.q), None)
+                elif "plane" in kinds and f.type == "plane" and g.type == "plane":
                     n_m, n_o = f.d["n"], g.d["n"]
+                    if along is not None and abs(float(np.dot(n_o, along))) < math.cos(ANG_TOL):
+                        continue  # after an axis snap only stops along the axis may move it
                     c = float(np.dot(n_m, -n_o))
                     if c < math.cos(CAPTURE_ANG):
                         continue
@@ -373,9 +398,14 @@ def snap(moving: str, pose: Pose, faces: dict[str, list[dict]], poses: dict[str,
                     f2 = world_faces(moving, new, [next(x for x in faces[moving] if x["ref"] == f.ref)])[0]
                     if not _plane_contact(f2, g):
                         continue
-                    cand = (abs(gap) + 0.01 * math.acos(min(1.0, c)) + 1e-3, new)  # prefer axes over planes
+                    if along is not None:  # keep the axis: translate along it only, no rotation
+                        new = Pose(pose.p - gap * n_o, pose.q)
+                        f2 = world_faces(moving, new, [next(x for x in faces[moving] if x["ref"] == f.ref)])[0]
+                        if not _plane_contact(f2, g):
+                            continue
+                    cand = (abs(gap) + 0.01 * math.acos(min(1.0, c)), new, None)
                 if cand and (best is None or cand[0] < best[0]):
-                    best = (cand[0], cand[1], [{"instance": other, "face": g.ref}, {"instance": moving, "face": f.ref}])
+                    best = (cand[0], cand[1], [{"instance": other, "face": g.ref}, {"instance": moving, "face": f.ref}], cand[2])
     if best is None:
         return None
-    return best[1], best[2]
+    return best[1], best[2], best[3]

@@ -8,12 +8,12 @@ install:
   setup:
     linux:
       # anvil-lang is a private git dependency pinned in uv.lock, fetched over SSH (your GitHub key; no tokens).
-      - uv sync --frozen --no-dev
+      - scripts/progress.sh "anvil-motion: uv sync" "3 s on archserver with a cold cache, about 340 MB of wheels; longer on a slow link" uv sync --frozen --no-dev
       - scripts/unit.sh install
   update:
     linux:
       # Recorded runs live next to each project and in $ANVIL_MOTION_HOME; neither is touched.
-      - uv sync --frozen --no-dev
+      - scripts/progress.sh "anvil-motion: uv sync" "3 s on archserver with a cold cache, about 340 MB of wheels; longer on a slow link" uv sync --frozen --no-dev
       - scripts/unit.sh install
   remove:
     linux:

@@ -53,7 +53,17 @@ def main(argv: list[str] | None = None) -> int:
     except StudyError as e:
         print(f"study error ({e.kind}{', ' + e.where if e.where else ''}): {e}", file=sys.stderr)
         return 2
-    res = asyncio.run(Run("cli", asm.built, c, asm.seats, spec.get("surfaces", []), RunOptions(realtime=False)).execute())
+    last = [0.0]
+
+    async def progress(method, params):  # a wait is never silent: percent, rate and ETA on stderr
+        import time as _t
+        if method == "motion.frame" and _t.monotonic() - last[0] > 1.0:
+            last[0] = _t.monotonic()
+            print(f"\r  {100 * params['progress']:5.1f} %  t = {params['t_sim']:.3f} s  ETA {params['eta_s']:.0f} s ",
+                  end="", file=sys.stderr, flush=True)
+    res = asyncio.run(Run("cli", asm.built, c, asm.seats, spec.get("surfaces", []),
+                          RunOptions(realtime=False, frame_hz=2.0), progress).execute())
+    print("\r" + " " * 60 + "\r", end="", file=sys.stderr)
     if a.json:
         print(json.dumps({k: v for k, v in res.items() if not k.startswith("_")}, default=float))
     else:

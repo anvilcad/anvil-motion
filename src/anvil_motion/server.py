@@ -247,7 +247,8 @@ class Service:
                                                   "error": res.get("error")})
 
         entry["task"] = asyncio.create_task(go())
-        return {"run_id": run_id, "series": c.series() if c else []}
+        t_end = (c.t_end if c else (duration or 5.0))
+        return {"run_id": run_id, "series": c.series() if c else [], "t_end": t_end}
 
     def _run(self, run_id: str) -> dict:
         e = self.runs.get(run_id)
