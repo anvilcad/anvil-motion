@@ -66,6 +66,7 @@ class Service:
         self.default = Session(None)
         self._cur: contextvars.ContextVar[Session] = contextvars.ContextVar("session", default=self.default)
         self.runs: dict[str, dict] = {}  # run_id -> {run, task, session, result}
+        self.sweeps: dict[str, Any] = {}
         self.methods = {
             "motion.hello": self.hello,
             "assembly.load": self.assembly_load,
@@ -82,6 +83,9 @@ class Service:
             "run.result": self.run_result,
             "run.list": self.run_list,
             "run.delete": self.run_delete,
+            "sweep.start": self.sweep_start,
+            "sweep.stop": self.sweep_stop,
+            "sweep.result": self.sweep_result,
         }
 
     @property
@@ -225,7 +229,8 @@ class Service:
         return {"issues": [{"severity": "warn", "message": w} for w in c.warnings], "series": c.series()}
 
     async def run_start(self, study: Any = None, overrides: dict | None = None, realtime: bool = True,
-                        duration: float | None = None, couple: dict | None = None, time: dict | None = None) -> dict:
+                        duration: float | None = None, couple: dict | None = None, time: dict | None = None,
+                        conditions: list | None = None) -> dict:
         """couple/time merge into the study's own blocks for this run only; a check's remedy
         (checks[].remedy.run_start) is exactly such a set of parameters."""
         if couple or time:
@@ -239,17 +244,24 @@ class Service:
         await self.refresh(always=True)  # run what the project holds now, not what it held at load
         asm = self.need()
         st = self._study(study)
+        spec_run, model_opts = asm.spec, None
+        if conditions:
+            from .sweep import ConditionError, apply_conditions
+            try:
+                spec_run, st, model_opts = apply_conditions(asm.spec, st, conditions)
+            except ConditionError as e:
+                raise RpcError("validation", str(e)) from e
         c = self._compile(st, overrides) if st else None
         import time as _time
         run_id = f"r{_time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
-        built = await asyncio.to_thread(load, asm.spec)  # a run mutates the model (friction bounds, dt): own copy
+        built = await asyncio.to_thread(load, spec_run, model_opts)  # a run mutates the model (friction bounds, dt): own copy
 
         async def notify(method: str, params: dict) -> None:
             await self.send(sess, method, params)
 
-        run = Run(run_id, built.built, c, built.seats, asm.spec.get("surfaces", []),
+        run = Run(run_id, built.built, c, built.seats, spec_run.get("surfaces", []),
                   RunOptions(realtime=realtime, t_end=duration if (duration and not c) else None), notify, faces=built.faces)
-        entry = {"run": run, "session": sess, "result": None, "study": (st or {}).get("id")}
+        entry = {"run": run, "session": sess, "result": None, "study": (st or {}).get("id"), "conditions": conditions or []}
         self.runs[run_id] = entry
 
         async def go():
@@ -262,6 +274,7 @@ class Service:
                 traceback.print_exc()
                 res = {"run_id": run_id, "status": "error", "error": {"message": f"{type(e).__name__}: {e}", "kind": "internal"},
                        "checks": [], "duration_s": 0, "frames": 0, "series": {}, "requirements": [], "notes": []}
+            res["conditions"] = conditions or []
             entry["result"] = res
             if sess.runs_dir and "_poses" in res:
                 try:
@@ -355,6 +368,61 @@ class Service:
         if d and (d / run_id).is_dir() and (d / run_id).resolve().parent == d.resolve():
             shutil.rmtree(d / run_id)
         return {"ok": True}
+
+    async def sweep_start(self, axes: list, study: Any = None, conditions: list | None = None,
+                          metrics: list | None = None, mode: str = "grid", parallel: int | None = None) -> dict:
+        from .sweep import ConditionError, Sweep, default_parallel
+        sess = self.s
+        self.need()
+        await self.refresh(always=True)
+        asm = self.need()
+        st = self._study(study)
+        if st is not None and metrics:
+            st = {**st, "metrics": list(st.get("metrics") or []) + list(metrics)}
+        if st is not None:
+            self._compile(st)  # fail fast on the study itself, before any worker starts
+        import time as _time
+        sid = f"s{_time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
+
+        async def notify(method: str, params: dict) -> None:
+            await self.send(sess, method, params)
+        try:
+            sw = Sweep(sid, asm.spec, st, conditions or [], axes, mode, parallel or default_parallel(st), notify)
+        except ConditionError as e:
+            raise RpcError("validation", str(e)) from e
+        entry = {"sweep": sw, "session": sess, "result": None}
+        self.sweeps[sid] = entry
+
+        async def go():
+            try:
+                entry["result"] = await sw.execute()
+            except Exception as e:
+                traceback.print_exc()
+                entry["result"] = {**sw.result(), "status": "error", "error": f"{type(e).__name__}: {e}"}
+                await self.send(sess, "sweep.done", {"sweep_id": sid, "status": "error", "error": entry["result"]["error"]})
+            if sess.runs_dir:
+                d = sess.runs_dir.parent / "sweeps" / sid
+                try:
+                    d.mkdir(parents=True, exist_ok=True)
+                    (d / "table.json").write_text(json.dumps(entry["result"], default=str))
+                except OSError:
+                    pass
+        entry["task"] = asyncio.create_task(go())
+        return {"sweep_id": sid, "points": sw.total, "parallel": sw.parallel,
+                "estimate_s": round(sw.total * 0.4 / sw.parallel, 1)}
+
+    async def sweep_stop(self, sweep_id: str) -> dict:
+        e = self.sweeps.get(sweep_id)
+        if e is None:
+            raise RpcError("validation", f"no sweep {sweep_id!r}")
+        e["sweep"].stopped = True
+        return {"ok": True}
+
+    async def sweep_result(self, sweep_id: str) -> dict:
+        e = self.sweeps.get(sweep_id)
+        if e is None:
+            raise RpcError("validation", f"no sweep {sweep_id!r}")
+        return e["result"] or e["sweep"].result()
 
     # ------------------------------------------------------------ transport
     async def handle(self, ws: ServerConnection, raw: str) -> str | None:

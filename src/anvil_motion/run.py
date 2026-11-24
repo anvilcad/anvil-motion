@@ -695,6 +695,18 @@ class Run:
                   checks.append(ch)
             if any(ch["status"] == "fail" for ch in checks[-2:] if ch["name"].endswith("convergence")):
                 status = "failed_checks"
+        mets = {}
+        if c and c.metrics and arr.size:
+            from anvil_lang.expr import StudyError as _SE
+            from .study import eval_metric
+            arrays_m = {n: arr[:, k] for k, n in enumerate(names)}
+            arrays_m.update(c.values)
+            for mt in c.metrics:
+                try:
+                    mets[mt["name"]] = eval_metric(mt["expr"], arrays_m)
+                except (_SE, ValueError) as e:
+                    mets[mt["name"]] = None
+                    notes.append(f"metric {mt['name']!r}: {e}")
         reqs = []
         if c and c.requirements and arr.size:
             arrays = {n: arr[:, k] for k, n in enumerate(names)}
@@ -703,14 +715,16 @@ class Run:
             for r in c.requirements:
                 try:
                     ok, detail = eval_requirement(r["expr"], arrays)
-                    reqs.append({"name": r["name"], "expr": r["text"], "status": "pass" if ok else "fail", "detail": detail})
+                    from .study import lhs_unit
+                    reqs.append({"name": r["name"], "expr": r["text"], "status": "pass" if ok else "fail", "detail": detail,
+                                 "value": float(detail.split(" ")[0]), "unit": lhs_unit(r["expr"], c.symtab)})
                 except StudyError as e:
                     reqs.append({"name": r["name"], "expr": r["text"], "status": "error", "detail": str(e)})
         if status == "ok" and any(ch["status"] == "fail" for ch in checks if ch["name"] not in ("realtime",)):
             status = "failed_checks"
         return {"run_id": self.run_id, "status": status, "error": ({"message": str(err), "kind": err.kind} if err else None),
                 "duration_s": sim_t, "frames": len(rec_t), "dt": dt, "checks": checks, "checks_version": CHECKS_VERSION,
-                "requirements": reqs, "notes": notes, "series": series, "wall_s": wall,
+                "requirements": reqs, "metrics": mets, "notes": notes, "series": series, "wall_s": wall,
                 "_poses": (insts, np.asarray(rec_pose, np.float32), np.asarray(rec_t, np.float32))}
 
 

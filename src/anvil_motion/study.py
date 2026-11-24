@@ -153,6 +153,8 @@ class Compiled:
     couple: dict | None
     values: dict = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    metrics: list[dict] = field(default_factory=list)
+    symtab: dict = field(default_factory=dict)
 
     def series(self) -> list[dict]:
         out = [{"name": n, "unit": u} for n, u in zip(self.alg_names, self.alg_units)]
@@ -390,13 +392,17 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
     dt = float(_si_q(tb.get("dt", "1 ms"), pparams, "time.dt").magnitude)
     if not (1e-5 <= dt <= 0.01):
         raise E.StudyError(f"time.dt = {dt} s; use 10 us .. 10 ms", where="time")
+    mets = []
+    for k, mt in enumerate(study.get("metrics") or []):
+        mets.append({"name": mt if isinstance(mt, str) else mt.get("name", mt["expr"]),
+                     "expr": prov.rewrite(mt if isinstance(mt, str) else mt["expr"], f"metric {k}")})
     reqs = []
     for k, r in enumerate(study.get("requirements") or []):
         reqs.append({"name": r.get("name", f"requirement {k}"), "expr": prov.rewrite(r["expr"], f"requirement {k}"),
                      "text": r["expr"]})
     return Compiled(y_names, y0, y_units, order, [qty[n].get("unit", "") for n in order], inputs, fn, applies,
                     reactors, reqs, list(study.get("checks") or ["units", "energy_balance"]), t_end, dt,
-                    study.get("couple"), values, warnings)
+                    study.get("couple"), values, warnings, mets, symtab)
 
 
 def rk4(c: Compiled, t: float, y: list[float], u: list[float], h: float) -> list[float]:
@@ -413,6 +419,32 @@ def rk4(c: Compiled, t: float, y: list[float], u: list[float], h: float) -> list
     k3 = f(t + h / 2, [a + h / 2 * b for a, b in zip(y, k2)])
     k4 = f(t + h, [a + h * b for a, b in zip(y, k3)])
     return [a + h / 6 * (p + 2 * q + 2 * r + s) for a, p, q, r, s in zip(y, k1, k2, k3, k4)]
+
+
+def lhs_unit(text: str, symtab: dict) -> str:
+    """SI unit of a requirement's left side: reductions over time keep their argument's unit,
+    max_t/min_t are times. '' when dimensionless or not determinable."""
+    side = re.split(r"(<=|>=|<|>)", text, maxsplit=1)[0]
+    if re.search(r"\b(max_t|min_t)\(", side):
+        return "s"
+    side = re.sub(r"\b(final|max|min)\((?=[^(),]*(?:\([^()]*\)[^(),]*)*\))", "(", side)
+    try:
+        d = E.check(E.parse(side).lhs, symtab, "requirement").d
+    except Exception:
+        return ""
+    base = {"[length]": "m", "[mass]": "kg", "[time]": "s", "[temperature]": "K", "[current]": "A",
+            "[substance]": "mol"}
+    num = [f"{base.get(k, k)}" + (f"^{v:g}" if v != 1 else "") for k, v in d.items() if v > 0]
+    den = [f"{base.get(k, k)}" + (f"^{-v:g}" if v != -1 else "") for k, v in d.items() if v < 0]
+    if not num and not den:
+        return ""
+    return "*".join(num or ["1"]) + ("/" + "/".join(den) if den else "")
+
+
+def eval_metric(text: str, arrays: dict[str, Any]) -> float:
+    """A section-36 expression over the run's series, reduced to one number (max, min, final, ...)."""
+    ok, detail = eval_requirement(f"({text}) > -(10**300)", arrays)  # "1e300" would read as a symbol e300
+    return float(detail.split(" > ")[0])
 
 
 def eval_requirement(text: str, arrays: dict[str, Any]) -> tuple[bool, str]:

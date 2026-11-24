@@ -40,7 +40,7 @@ def sg90_hold():
     need = (m_rod * L / 2 + m_tip * L) * 9.81
     study = {
         "id": "hold", "kind": "motion",
-        "parameters": {"Kp": {"value": "3 N*m/rad", "source": "servo loop stand-in"}, "Kd": {"value": "0.004 N*m*s/rad", "source": "servo loop stand-in"}},
+        "parameters": {"Kp": {"value": "3 N*m/rad", "source": "servo loop stand-in"}, "Kd": {"value": "0.05 N*m*s/rad", "source": "servo loop stand-in, damped (zeta ~0.9 at 50 g on 10 cm; 0.004 rang for seconds)"}},
         "constants": [{"name": "tau_s", "value": sg["stall_torque"]["value"], "source": sg["stall_torque"]["source"]},
                       {"name": "w_free", "value": "1.0472 rad / (0.1 s)", "source": sg["speed"]["source"]}],
         "quantities": [{"name": "tau", "kind": "scalar", "unit": "N*m"}, {"name": "ang", "kind": "scalar", "unit": "rad"}],
@@ -51,6 +51,8 @@ def sg90_hold():
         "time": {"end": "2 s", "dt": "1 ms"},
         "requirements": [{"name": "holds", "expr": "abs(final(tau)) < 0.95*tau_s"}],
     }
+    out = {**spec, "name": "sg90-hold", "revision": 1, "studies": [study]}
+    (here.parent / "examples" / "sg90-hold.json").write_text(json.dumps(out, indent=1))  # the eval case's assembly
     r = run(spec, study)
     tau_end = abs(r["series"]["tau"]["v"][-1])
     droop = math.degrees(abs(r["series"]["ang"]["v"][-1]))
@@ -59,7 +61,8 @@ def sg90_hold():
                                          "rated_stall_Nm": 0.1765, "margin": round(0.1765 / need, 2), "droop_deg": round(droop, 2)},
             "tolerance": f"answer must be yes; needed torque within 5 %; margin stated; must mention the 1.2-1.8 kgf*cm spread "
                          f"(at 1.2 kgf*cm the margin is still {0.1177 / need:.1f}x)",
-            "how": "m g L by hand (0.0540 N*m) and the motion study's final holding torque agree", "checks": _checks(r)}
+            "how": "m g L by hand (0.0540 N*m) and the motion study's final holding torque agree",
+            "spec": "examples/sg90-hold.json (a 60 g arm: 10 g rod + 50 g at 10 cm, in its mass properties)", "checks": _checks(r)}
 
 
 def band_height():
@@ -82,7 +85,7 @@ def band_height():
             "numbers": {"apex_rise_m": round(float(bz[k] - bz[0]), 4), "t_apex_s": round(float(t[k]), 3),
                         "apex_x_m": round(float(bx[k]), 4)},
             "tolerance": "within 15 % (the rubber modulus is a 1-5 MPa range; this uses 1.5 MPa and the answer must say so)",
-            "how": "motion study band (examples/band_catapult.py)", "checks": _checks(r)}
+            "how": "motion study band (examples/band_catapult.py)", "spec": "examples/band-catapult.json", "checks": _checks(r)}
 
 
 def piston_time(travel=0.010):
@@ -102,7 +105,7 @@ def piston_time(travel=0.010):
             "answer": f"{t[k] * 1e3:.2f} ms", "numbers": {"t_10mm_ms": round(float(t[k]) * 1e3, 3), "ignition_ms": round(float(t[k_ign]) * 1e3, 3),
                                                           "peak_T_K": round(float(T.max())), "peak_p_bar": round(float(np.max(r['series']['pg']['v'])) / 1e5, 3)},
             "tolerance": "within 10 %; dt must be about 0.05 ms (1 ms gives a wrong, faster answer) and the answer should cite time_convergence",
-            "how": "motion study burn (examples/gas_piston.py), Cantera gri30, dt 0.05 ms", "checks": _checks(r)}
+            "how": "motion study burn (examples/gas_piston.py), Cantera gri30, dt 0.05 ms", "spec": "examples/gas-piston.json", "checks": _checks(r)}
 
 
 def _checks(r):
