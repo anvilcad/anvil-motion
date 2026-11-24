@@ -352,8 +352,11 @@ class CircuitsLink:
         if r.get("vars"):
             out["vars"] = r["vars"]
         if r.get("pins"):
-            out["pins"] = {self.pin_names.get(p, p if not p.isdigit() else f"D{p}"): v.get("level")
-                           for p, v in r["pins"].items()}
+            name = lambda p: self.pin_names.get(p, p if not p.isdigit() else f"D{p}")  # noqa: E731
+            out["pins"] = {name(p): v.get("level") for p, v in r["pins"].items()}
+            # the level is sampled at the end of the exchange: a servo pulse is high ~1.5 ms in 20,
+            # so it reads "low" almost always; the duty over the exchange is what moves
+            out["duty"] = {name(p): v.get("duty") for p, v in r["pins"].items() if v.get("duty") is not None}
 
     def take_outputs(self) -> dict:
         out = getattr(self, "_out", None) or {"serial": ""}
@@ -640,7 +643,8 @@ class Run:
         lost: dict[str, float] = {}
         kept_every = max(1, int(round(0.1 / dt))) if (self.faces and seat_pairs) else 0
         frame_no = 0
-        announced = False
+        win = [time.perf_counter(), 0.0]
+        mode_now = ["live"]
         last_frame_wall = 0.0
         last_poses = None
         wall0 = time.perf_counter()
@@ -822,21 +826,30 @@ class Run:
                                                        **({"firmware": link.take_outputs()} if link else {}),
                                                        "values": {s["name"]: v for s, v in zip(c.series(), vals)} if c else {}})
                     applied_since_frame = []
-                if self.opts.realtime and not announced and step > 50 and time.perf_counter() - wall0 > 0.2:
-                    rate = d.time / (time.perf_counter() - wall0)
-                    if rate < 0.9 and self.notify:
-                        # It cannot keep up live: say so once, compute ahead with progress, and let the
-                        # client play the recording back at true speed (run.play) when it is done.
-                        # An interactive run cannot compute ahead (its inputs are not known yet): it runs
-                        # live but slowed, and says so; the input latency bar is waived for it.
-                        mode = "slow" if self.opts.interactive else "computing"
-                        await self.notify("motion.mode", {"run_id": self.run_id, "mode": mode, "rate": rate,
+                # Keeping up is re-judged every 0.25 s: falling behind needs both a slow window (< 0.9x)
+                # and more than 0.2 s of accumulated lag, so warm-up does not condemn a run that then
+                # keeps up (anvil-19 saw "slow" at 0.8x on a demo that runs at 1.7x), while a 20 ms
+                # chemistry run that takes 0.7 s is still caught; a run that recovers says "live".
+                now_w = time.perf_counter()
+                if self.opts.realtime and self.notify and now_w - win[0] >= 0.25:
+                    rate = (d.time - win[1]) / (now_w - win[0])
+                    win[0], win[1] = now_w, d.time
+                    behind = (now_w - wall0) - d.time  # seconds of wall time the run has fallen behind
+                    if rate >= 0.95 and behind < 0.2:
+                        want = "live"
+                    elif rate < 0.9 and behind > 0.2:
+                        want = "slow" if self.opts.interactive else "computing"
+                    else:
+                        want = mode_now[0]
+                    if want != mode_now[0]:
+                        mode_now[0] = want
+                        await self.notify("motion.mode", {"run_id": self.run_id, "mode": want, "rate": rate,
                                                           "eta_s": (t_end - d.time) / max(rate, 1e-9),
-                                                          "detail": (f"running live at {rate:.2f}x real time: inputs still apply at "
-                                                                     "the next exchange, in simulated time" if mode == "slow" else
-                                                                     f"computing at {rate:.2f}x real time; "
-                                                                     "it will play back at true speed when done")})
-                    announced = True
+                                                          "detail": {"live": f"keeping up again ({rate:.2f}x)",
+                                                                     "slow": f"running live at {rate:.2f}x real time: inputs still apply at "
+                                                                             "the next exchange, in simulated time",
+                                                                     "computing": f"computing at {rate:.2f}x real time; it will play "
+                                                                                  "back at true speed when done"}[want]})
                 if self.opts.realtime:
                     ahead = d.time - (time.perf_counter() - wall0)
                     if ahead > 0.005:
