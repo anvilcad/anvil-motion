@@ -1,0 +1,399 @@
+"""motiond: the JSON-RPC 2.0 server (WebSocket, ws://127.0.0.1:7881). CONTRACT section 51.5.
+
+The conventions of anvil's engine and circuitsd: errors carry data.kind; state is
+per connection (each client calls assembly.load after motion.hello and on reconnect);
+connections loading the same assembly share the cached model.
+
+The assembly comes from the engine (assembly.load {engine}) or, engine-free, from a
+spec (assembly.load {spec} / {spec_file}, or `serve --spec FILE`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import json
+import os
+import time
+import traceback
+import uuid
+from pathlib import Path
+from typing import Any
+
+import mujoco
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
+
+from . import __version__
+from .assembly import Assembly, load, spec_hash
+from .drag import Dragger
+from .engine import EngineError, fetch_spec
+from .model import AssemblyError
+from .run import Run, RunError, RunOptions, write_run
+from .seats import snap
+from .spatial import Pose
+from .study import compile_study
+from .surfaces import surfaces_list
+
+PORT = 7881
+
+
+class RpcError(Exception):
+    def __init__(self, kind: str, message: str, data: dict | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.data = data or {}
+
+
+class Session:
+    def __init__(self, ws: ServerConnection | None):
+        self.ws = ws
+        self.client = "ui"
+        self.asm: Assembly | None = None
+        self.dragger: Dragger | None = None
+        self.runs_dir: Path | None = None
+        self.engine: str | None = None
+        self.studies: dict[str, dict] = {}
+
+
+class Service:
+    def __init__(self, default_spec: dict | None = None, runs_root: Path | None = None):
+        self.default_spec = default_spec
+        self.runs_root = runs_root
+        self.cache: dict[str, Assembly] = {}
+        self.sessions: dict[ServerConnection, Session] = {}
+        self.default = Session(None)
+        self._cur: contextvars.ContextVar[Session] = contextvars.ContextVar("session", default=self.default)
+        self.runs: dict[str, dict] = {}  # run_id -> {run, task, session, result}
+        self.methods = {
+            "motion.hello": self.hello,
+            "assembly.load": self.assembly_load,
+            "seats.list": self.seats_list,
+            "surfaces.list": self.surfaces_list,
+            "place.preview": self.place_preview,
+            "drag": self.drag,
+            "motion.study_validate": self.study_validate,
+            "run.start": self.run_start,
+            "run.pause": self.run_pause,
+            "run.resume": self.run_resume,
+            "run.stop": self.run_stop,
+            "run.seek": self.run_seek,
+            "run.result": self.run_result,
+            "run.list": self.run_list,
+            "run.delete": self.run_delete,
+        }
+
+    @property
+    def s(self) -> Session:
+        return self._cur.get()
+
+    async def send(self, sess: Session, method: str, params: dict) -> None:
+        if sess.ws is None:
+            return
+        try:
+            await sess.ws.send(json.dumps({"jsonrpc": "2.0", "method": method, "params": params}))
+        except ConnectionClosed:
+            pass
+
+    # ------------------------------------------------------------ assembly
+    async def hello(self, client: str = "ui") -> dict:
+        self.s.client = client
+        from anvil_lang import __version__ as lang_v  # type: ignore[attr-defined]
+        return {"version": __version__, "mujoco": mujoco.__version__, "anvil_lang": lang_v}
+
+    async def assembly_load(self, spec: dict | None = None, spec_file: str | None = None, engine: str | None = None,
+                            project: str | None = None, runs_dir: str | None = None) -> dict:
+        sess = self.s
+        if spec_file:
+            spec = json.loads(Path(spec_file).read_text())
+            if runs_dir is None:
+                runs_dir = str(Path(spec_file).parent / ".anvil-motion" / Path(spec_file).stem / "runs")
+        if spec is None and engine is None and project is None:
+            spec = self.default_spec
+        if spec is None:
+            try:
+                spec, proj_path = await fetch_spec(engine or "ws://127.0.0.1:7878", project)
+            except EngineError as e:
+                raise RpcError(e.kind, str(e)) from e
+            sess.engine = engine or "ws://127.0.0.1:7878"
+            if proj_path and runs_dir is None:
+                pp = Path(proj_path)
+                runs_dir = str(pp.parent / ".anvil-motion" / pp.name.split(".")[0] / "runs")
+        if spec is None:
+            raise RpcError("validation", "no assembly: pass spec, spec_file or engine")
+        key = spec_hash(spec)
+        asm = self.cache.get(key)
+        if asm is None:
+            try:
+                asm = await asyncio.to_thread(load, spec)
+            except AssemblyError as e:
+                raise RpcError(e.kind, str(e), {"where": e.where}) from e
+            self.cache = {key: asm, **{k: v for k, v in list(self.cache.items())[-7:]}}
+        sess.asm = asm
+        sess.dragger = Dragger(asm.built)
+        sess.studies = {s["id"]: s for s in spec.get("studies", [])}
+        sess.runs_dir = Path(runs_dir) if runs_dir else (self.runs_root / key if self.runs_root else None)
+        return {"revision": asm.revision, "seats": asm.seats, "warnings": asm.warnings}
+
+    def need(self) -> Assembly:
+        if self.s.asm is None:
+            raise RpcError("validation", "no assembly loaded: call assembly.load first")
+        return self.s.asm
+
+    def _stale(self, revision: int | None) -> bool:
+        return revision is not None and revision < self.need().revision
+
+    async def seats_list(self) -> list:
+        return self.need().seats
+
+    async def surfaces_list(self) -> list:
+        return surfaces_list()
+
+    async def place_preview(self, instance: str, pose: dict, revision: int | None = None) -> dict:
+        t0 = time.perf_counter()
+        asm = self.need()
+        insts = {i["id"]: i for i in asm.spec["instances"]}
+        if instance not in insts:
+            raise RpcError("validation", f"no instance {instance!r}")
+        faces = {k: v.get("faces") or [] for k, v in insts.items()}
+        poses = {k: Pose.from_dict(v.get("pose")) for k, v in insts.items() if k != instance}
+        r = snap(instance, Pose.from_dict(pose), faces, poses)
+        out: dict[str, Any] = {"snapped_pose": None, "seated_on": [], "freedoms": [], "revision": asm.revision,
+                               "stale": self._stale(revision)}
+        if r is not None:
+            new, on = r
+            from .seats import recognise
+            all_poses = {**poses, instance: new}
+            grounded = [k for k, v in insts.items() if v.get("grounded")] or [next(iter(insts))]
+            seats, _ = await asyncio.to_thread(recognise, all_poses, faces, grounded)
+            mine = [s for s in seats if instance in (s.a, s.b)]
+            out.update(snapped_pose=new.to_dict(), seated_on=on,
+                       freedoms=[f for s in mine for f in s.freedoms()],
+                       seats=[s.to_dict() for s in mine])
+        out["ms"] = 1e3 * (time.perf_counter() - t0)
+        return out
+
+    async def drag(self, instance: str, target_pose: dict, revision: int | None = None, grab: list | None = None) -> dict:
+        asm = self.need()
+        if instance not in asm.built.body_of:
+            raise RpcError("validation", f"no instance {instance!r}")
+        r = self.s.dragger.drag(instance, target_pose, grab=grab)
+        r["revision"] = asm.revision
+        r["stale"] = self._stale(revision)
+        return r
+
+    # ------------------------------------------------------------ studies and runs
+    def _study(self, study: Any) -> dict | None:
+        if study is None or isinstance(study, dict):
+            return study
+        st = self.s.studies.get(study)
+        if st is None:
+            raise RpcError("validation", f"no motion study {study!r} in the assembly; pass the document")
+        return st
+
+    def _compile(self, study: dict, overrides: dict | None = None):
+        from anvil_lang.expr import StudyError
+        asm = self.need()
+        try:
+            return compile_study(study, asm.seat_map, asm.instance_ids, overrides)
+        except StudyError as e:
+            raise RpcError(e.kind, str(e), {"where": e.where}) from e
+
+    async def study_validate(self, study: Any) -> dict:
+        from anvil_lang.expr import StudyError
+        st = self._study(study)
+        try:
+            c = compile_study(st, self.need().seat_map, self.need().instance_ids)
+        except StudyError as e:
+            return {"issues": [{"severity": "error", "message": str(e), "where": e.where, "kind": e.kind}]}
+        return {"issues": [{"severity": "warn", "message": w} for w in c.warnings], "series": c.series()}
+
+    async def run_start(self, study: Any = None, overrides: dict | None = None, realtime: bool = True,
+                        duration: float | None = None) -> dict:
+        sess = self.s
+        asm = self.need()
+        st = self._study(study)
+        c = self._compile(st, overrides) if st else None
+        run_id = f"r{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
+        built = await asyncio.to_thread(load, asm.spec)  # a run mutates the model (friction bounds, dt): own copy
+
+        async def notify(method: str, params: dict) -> None:
+            await self.send(sess, method, params)
+
+        run = Run(run_id, built.built, c, built.seats, asm.spec.get("surfaces", []),
+                  RunOptions(realtime=realtime, t_end=duration if (duration and not c) else None), notify)
+        entry = {"run": run, "session": sess, "result": None, "study": (st or {}).get("id")}
+        self.runs[run_id] = entry
+
+        async def go():
+            try:
+                res = await run.execute()
+            except RunError as e:
+                res = {"run_id": run_id, "status": "error", "error": {"message": str(e), "kind": e.kind},
+                       "checks": [], "duration_s": 0, "frames": 0, "series": {}, "requirements": [], "notes": []}
+            except Exception as e:  # never lose a run silently
+                traceback.print_exc()
+                res = {"run_id": run_id, "status": "error", "error": {"message": f"{type(e).__name__}: {e}", "kind": "internal"},
+                       "checks": [], "duration_s": 0, "frames": 0, "series": {}, "requirements": [], "notes": []}
+            entry["result"] = res
+            if sess.runs_dir and "_poses" in res:
+                try:
+                    await asyncio.to_thread(write_run, sess.runs_dir / run_id, res)
+                except OSError as e:
+                    res.setdefault("notes", []).append(f"could not record the run: {e}")
+            await self.send(sess, "motion.done", {"run_id": run_id, "status": res["status"], "checks": res["checks"],
+                                                  "requirements": res.get("requirements", []),
+                                                  "duration_s": res["duration_s"], "frames": res["frames"],
+                                                  "error": res.get("error")})
+
+        entry["task"] = asyncio.create_task(go())
+        return {"run_id": run_id, "series": c.series() if c else []}
+
+    def _run(self, run_id: str) -> dict:
+        e = self.runs.get(run_id)
+        if e is None:
+            raise RpcError("validation", f"no run {run_id!r}")
+        return e
+
+    async def run_pause(self, run_id: str) -> dict:
+        self._run(run_id)["run"].pause()
+        return {"ok": True}
+
+    async def run_resume(self, run_id: str) -> dict:
+        self._run(run_id)["run"].resume()
+        return {"ok": True}
+
+    async def run_stop(self, run_id: str) -> dict:
+        self._run(run_id)["run"].stop()
+        return {"ok": True}
+
+    async def run_result(self, run_id: str) -> dict:
+        e = self.runs.get(run_id)
+        if e is None or e["result"] is None:
+            res = self._load_recorded(run_id)
+            if res is None:
+                if e is not None:
+                    raise RpcError("validation", f"run {run_id} is still running")
+                raise RpcError("validation", f"no run {run_id!r}")
+            return res
+        return {k: v for k, v in e["result"].items() if not k.startswith("_")}
+
+    def _load_recorded(self, run_id: str) -> dict | None:
+        d = self.s.runs_dir
+        if d and (d / run_id / "series.json").exists():
+            return json.loads((d / run_id / "series.json").read_text())
+        return None
+
+    async def run_seek(self, run_id: str, t: float) -> dict:
+        import numpy as np
+        e = self.runs.get(run_id)
+        res = e["result"] if e else None
+        if res is None or "_poses" not in res:
+            raise RpcError("validation", f"run {run_id} has no recorded poses in this session")
+        insts, poses, ts = res["_poses"]
+        k = int(np.clip(np.searchsorted(ts, t), 0, len(ts) - 1))
+        row = poses[k]
+        frame = {"run_id": run_id, "frame": k + 1, "t_sim": float(ts[k]),
+                 "poses": {i: {"pos": row[7 * n:7 * n + 3].tolist(), "quat": row[7 * n + 3:7 * n + 7].tolist()}
+                           for n, i in enumerate(insts)},
+                 "values": {name: s["v"][k] for name, s in res["series"].items() if k < len(s["v"])}}
+        await self.send(self.s, "motion.frame", frame)
+        return {"ok": True, "t": float(ts[k])}
+
+    async def run_list(self) -> list:
+        out = {}
+        d = self.s.runs_dir
+        if d and d.exists():
+            for p in sorted(d.iterdir()):
+                f = p / "series.json"
+                if f.exists():
+                    r = json.loads(f.read_text())
+                    out[p.name] = {"run_id": p.name, "status": r.get("status"), "duration_s": r.get("duration_s"),
+                                   "frames": r.get("frames"), "started": p.name[1:16]}
+        for rid, e in self.runs.items():
+            if e["session"] is self.s:
+                r = e["result"] or {}
+                out[rid] = {"run_id": rid, "study": e["study"], "status": r.get("status", e["run"].state),
+                            "duration_s": r.get("duration_s"), "frames": r.get("frames")}
+        return list(out.values())
+
+    async def run_delete(self, run_id: str) -> dict:
+        """Deletes a recorded run. The app has confirmed with the user (CONTRACT 51.5)."""
+        import shutil
+        e = self.runs.pop(run_id, None)
+        if e and e["result"] is None:
+            e["run"].stop()
+        d = self.s.runs_dir
+        if d and (d / run_id).is_dir() and (d / run_id).resolve().parent == d.resolve():
+            shutil.rmtree(d / run_id)
+        return {"ok": True}
+
+    # ------------------------------------------------------------ transport
+    async def handle(self, ws: ServerConnection, raw: str) -> str | None:
+        try:
+            req = json.loads(raw)
+        except json.JSONDecodeError:
+            return _error(None, -32700, "parse error", "validation")
+        rid = req.get("id")
+        fn = self.methods.get(req.get("method"))
+        if fn is None:
+            return _error(rid, -32601, f"unknown method {req.get('method')!r}", "not_supported")
+        params = req.get("params") or {}
+        self._cur.set(self.sessions.get(ws, self.default))
+        try:
+            result = await (fn(**params) if isinstance(params, dict) else fn(*params))
+        except RpcError as e:
+            return _error(rid, -32000, str(e), e.kind, e.data)
+        except TypeError as e:
+            return _error(rid, -32602, f"bad params: {e}", "validation")
+        except Exception as e:
+            traceback.print_exc()
+            return _error(rid, -32603, f"{type(e).__name__}: {e}", "internal")
+        if rid is None:
+            return None
+        return json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}, default=_json_default)
+
+    async def connection(self, ws: ServerConnection) -> None:
+        self.sessions[ws] = Session(ws)
+        try:
+            async for raw in ws:
+                # Each request runs as its own task so a long call never blocks frames or pauses.
+                asyncio.create_task(self._answer(ws, raw))
+        except ConnectionClosed:
+            pass
+        finally:
+            sess = self.sessions.pop(ws, None)
+            for e in self.runs.values():  # a vanished client's live runs stop; recorded ones stay
+                if e["session"] is sess and e["result"] is None:
+                    e["run"].stop()
+
+    async def _answer(self, ws: ServerConnection, raw: str) -> None:
+        out = await self.handle(ws, raw)
+        if out is not None:
+            try:
+                await ws.send(out)
+            except ConnectionClosed:
+                pass
+
+
+def _json_default(o):
+    import numpy as np
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, (np.floating, np.integer)):
+        return o.item()
+    raise TypeError(type(o).__name__)
+
+
+def _error(rid, code: int, message: str, kind: str, data: dict | None = None) -> str:
+    return json.dumps({"jsonrpc": "2.0", "id": rid,
+                       "error": {"code": code, "message": message, "data": {"kind": kind, **(data or {})}}})
+
+
+async def run(host: str = "127.0.0.1", port: int = PORT, spec_file: str | None = None) -> None:
+    spec = json.loads(Path(spec_file).read_text()) if spec_file else None
+    home = Path(os.environ.get("ANVIL_MOTION_HOME", Path.home() / ".local/share/anvil-motion"))
+    svc = Service(spec, home / "runs")
+    async with serve(svc.connection, host, port, max_size=256 * 2 ** 20):
+        print(f"anvil-motion {__version__} listening on ws://{host}:{port}", flush=True)
+        await asyncio.Future()

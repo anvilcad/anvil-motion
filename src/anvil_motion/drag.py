@@ -57,31 +57,43 @@ class Dragger:
             return np.vstack(rows), np.concatenate(res)
         return np.zeros((0, m.nv)), np.zeros(0)
 
+    def _gp(self, bid):
+        return self.d.xpos[bid] + self.d.xmat[bid].reshape(3, 3) @ self._local
+
     def _cost(self, bid, tgt, want_rot) -> float:
         m, d = self.m, self.d
         mujoco.mj_kinematics(m, d)
-        c = float(np.sum((tgt.p - d.xpos[bid]) ** 2))
+        c = float(np.sum((tgt.p - self._gp(bid)) ** 2))
         if want_rot:
             c += float(np.sum((0.1 * quat_err(tgt.q, d.xquat[bid])) ** 2))
         _, rl = self._loop_rows()
         return c + LOOP_W * float(rl @ rl)
 
     def drag(self, instance: str, target: dict, iters: int = 100, tol: float = 1e-7,
-             budget_ms: float = 20.0) -> dict:
+             budget_ms: float = 20.0, grab=None) -> dict:
+        """Pull the point `grab` (instance frame; default its centre of mass) towards target pos,
+        and the instance's orientation towards target quat if given. An instance origin often sits
+        on its own axis, where pulling does nothing, hence the grab point."""
         t0 = time.perf_counter()
         m, d = self.m, self.d
         if instance not in self.b.body_of:
             raise KeyError(instance)
         bid = self.b.body_of[instance]
         tgt = Pose.from_dict(target)
+        local = np.asarray(grab, float) if grab is not None else m.body_ipos[bid].copy()
+
+        self._local = local
+
+        def gp():
+            return d.xpos[bid] + d.xmat[bid].reshape(3, 3) @ local
         want_rot = "quat" in target
         jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
         it = 0
         for it in range(iters):
             mujoco.mj_kinematics(m, d)
             mujoco.mj_comPos(m, d)
-            mujoco.mj_jacBody(m, d, jacp, jacr, bid)
-            e = [tgt.p - d.xpos[bid]]
+            mujoco.mj_jac(m, d, jacp, jacr, gp(), bid)
+            e = [tgt.p - gp()]
             J = [jacp]
             if want_rot:
                 e.append(0.1 * quat_err(tgt.q, d.xquat[bid]))  # 0.1 m per rad: position dominates
@@ -130,6 +142,6 @@ class Dragger:
         at_limit = sorted({self.seat_of_joint[j] for j in self.limited
                            if min(abs(d.qpos[m.jnt_qposadr[j]] - m.jnt_range[j][0]),
                                   abs(d.qpos[m.jnt_qposadr[j]] - m.jnt_range[j][1])) < 1e-6})
-        return {"poses": self.poses(), "residual": float(np.linalg.norm(tgt.p - d.xpos[bid])),
+        return {"poses": self.poses(), "residual": float(np.linalg.norm(tgt.p - gp())), "grab_pos": gp().tolist(),
                 "loop_gap": float(np.abs(rl).max()) if len(rl) else 0.0, "at_limit": at_limit,
                 "iterations": it + 1, "ms": 1e3 * (time.perf_counter() - t0)}

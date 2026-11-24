@@ -1,0 +1,311 @@
+{
+ "instances": [
+  {
+   "id": "block",
+   "pose": {
+    "pos": [
+     0,
+     0,
+     0
+    ],
+    "quat": [
+     1,
+     0,
+     0,
+     0
+    ]
+   },
+   "mass": 1.0,
+   "com": [
+    0,
+    0,
+    0
+   ],
+   "inertia": [
+    [
+     0.00016666666666666666,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0002666666666666667,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     0.00016666666666666666
+    ]
+   ],
+   "grounded": true,
+   "faces": [
+    {
+     "ref": "bore",
+     "type": "cylinder",
+     "origin": [
+      0,
+      0,
+      0
+     ],
+     "axis": [
+      0,
+      1,
+      0
+     ],
+     "radius": 0.0051,
+     "axial_range": [
+      -0.01,
+      0.01
+     ],
+     "inner": true
+    },
+    {
+     "ref": "front",
+     "type": "plane",
+     "origin": [
+      0,
+      0.01,
+      0
+     ],
+     "normal": [
+      0,
+      1,
+      0
+     ],
+     "u": [
+      1,
+      0,
+      0
+     ],
+     "extent": [
+      [
+       -0.02,
+       0.02
+      ],
+      [
+       -0.02,
+       0.02
+      ]
+     ]
+    },
+    {
+     "ref": "back",
+     "type": "plane",
+     "origin": [
+      0,
+      -0.01,
+      0
+     ],
+     "normal": [
+      0,
+      -1,
+      0
+     ],
+     "u": [
+      1,
+      0,
+      0
+     ],
+     "extent": [
+      [
+       -0.02,
+       0.02
+      ],
+      [
+       -0.02,
+       0.02
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "arm",
+   "pose": {
+    "pos": [
+     0,
+     0,
+     0
+    ],
+    "quat": [
+     1,
+     0,
+     0,
+     0
+    ]
+   },
+   "mass": 0.2,
+   "com": [
+    0.2,
+    0,
+    0
+   ],
+   "inertia": [
+    [
+     3.3333333333333333e-06,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0026683333333333338,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     0.0026683333333333338
+    ]
+   ],
+   "grounded": false,
+   "faces": [
+    {
+     "ref": "pin",
+     "type": "cylinder",
+     "origin": [
+      0,
+      0,
+      0
+     ],
+     "axis": [
+      0,
+      1,
+      0
+     ],
+     "radius": 0.005,
+     "axial_range": [
+      -0.013,
+      0.012
+     ],
+     "inner": false
+    },
+    {
+     "ref": "shoulder",
+     "type": "plane",
+     "origin": [
+      0,
+      0.01,
+      0
+     ],
+     "normal": [
+      0,
+      -1,
+      0
+     ],
+     "u": [
+      1,
+      0,
+      0
+     ],
+     "extent": [
+      [
+       -0.006,
+       0.006
+      ],
+      [
+       -0.1,
+       0.006
+      ]
+     ]
+    },
+    {
+     "ref": "collar",
+     "type": "plane",
+     "origin": [
+      0,
+      -0.01,
+      0
+     ],
+     "normal": [
+      0,
+      1,
+      0
+     ],
+     "u": [
+      1,
+      0,
+      0
+     ],
+     "extent": [
+      [
+       -0.007,
+       0.007
+      ],
+      [
+       -0.007,
+       0.007
+      ]
+     ]
+    }
+   ]
+  }
+ ],
+ "surfaces": [
+  {
+   "instance": "arm",
+   "face": "pin",
+   "condition": "dry",
+   "mu_kinetic": 0.3,
+   "source": "test"
+  }
+ ],
+ "name": "servo-arm",
+ "revision": 1,
+ "studies": [
+  {
+   "id": "hold",
+   "kind": "motion",
+   "parameters": {
+    "Kp": {
+     "value": "5 N*m/rad"
+    },
+    "Kd": {
+     "value": "0.1 N*m*s/rad"
+    }
+   },
+   "constants": [
+    {
+     "name": "tau_stall",
+     "value": "0.18 N*m",
+     "source": "test"
+    },
+    {
+     "name": "theta_t",
+     "value": "0 rad",
+     "source": "test"
+    }
+   ],
+   "quantities": [
+    {
+     "name": "tau",
+     "kind": "scalar",
+     "unit": "N*m"
+    }
+   ],
+   "equations": [
+    {
+     "id": "pd",
+     "kind": "algebraic",
+     "expr": "tau = max(-tau_stall, min(tau_stall, Kp*(theta_t - angle(arm/block)) - Kd*omega(arm/block)))"
+    }
+   ],
+   "apply": [
+    {
+     "torque": "tau",
+     "on": "arm/block"
+    }
+   ],
+   "time": {
+    "end": "2 s",
+    "dt": "1 ms"
+   },
+   "requirements": [
+    {
+     "name": "no stall",
+     "expr": "max(abs(tau)) < 0.95*tau_stall"
+    }
+   ]
+  }
+ ]
+}

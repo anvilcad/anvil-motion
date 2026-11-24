@@ -1,0 +1,81 @@
+import asyncio
+import json
+import socket
+from pathlib import Path
+
+import pytest
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
+
+from anvil_motion.server import Service
+
+SPEC = Path(__file__).resolve().parents[1] / "examples" / "servo-arm.json"
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class Client:
+    def __init__(self, ws):
+        self.ws, self.n, self.notes = ws, 0, []
+
+    async def call(self, method, **params):
+        self.n += 1
+        await self.ws.send(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}))
+        while True:
+            m = json.loads(await self.ws.recv())
+            if m.get("id") == self.n:
+                return m
+            self.notes.append(m)
+
+    async def wait(self, method, timeout=20):
+        for m in self.notes:
+            if m.get("method") == method:
+                self.notes.remove(m)
+                return m
+        while True:
+            m = json.loads(await asyncio.wait_for(self.ws.recv(), timeout))
+            if m.get("method") == method:
+                return m
+            self.notes.append(m)
+
+
+def test_server_round_trip(tmp_path):
+    async def main():
+        svc = Service(None, tmp_path / "runs")
+        port = free_port()
+        async with serve(svc.connection, "127.0.0.1", port):
+            async with connect(f"ws://127.0.0.1:{port}") as ws:
+                c = Client(ws)
+                assert "mujoco" in (await c.call("motion.hello", client="test"))["result"]
+                r = (await c.call("assembly.load", spec_file=str(SPEC), runs_dir=str(tmp_path / "rec")))["result"]
+                assert [s["id"] for s in r["seats"]] == ["arm/block"]
+                pv = (await c.call("place.preview", instance="arm",
+                                   pose={"pos": [0.002, 0.003, 0], "quat": [1, 0, 0, 0]}, revision=0))["result"]
+                assert pv["snapped_pose"] is not None and pv["stale"] is True and pv["ms"] < 30
+                dr = (await c.call("drag", instance="arm", target_pose={"pos": [0, 0, 0.5]}))["result"]
+                assert abs(dr["grab_pos"][2] - 0.2) < 1e-3, dr  # the centre of mass swings up onto the circle
+                bad = await c.call("motion.study_validate", study={"kind": "motion", "quantities": [], "equations": [],
+                                                                    "apply": [{"torque": "1 N*m", "on": "nope/x"}]})
+                assert bad["result"]["issues"][0]["severity"] == "error"
+                st = (await c.call("run.start", study="hold", realtime=False))["result"]
+                assert {"name": "tau", "unit": "N*m"} in st["series"]
+                f = await c.wait("motion.frame")
+                assert f["params"]["run_id"] == st["run_id"]
+                done = await c.wait("motion.done")
+                assert done["params"]["frames"] == 2000 and done["params"]["status"] == "ok"
+                res = (await c.call("run.result", run_id=st["run_id"]))["result"]
+                assert res["requirements"][0]["status"] == "fail"
+                assert (tmp_path / "rec" / st["run_id"] / "poses.bin").exists()
+                sk = (await c.call("run.seek", run_id=st["run_id"], t=1.0))["result"]
+                assert abs(sk["t"] - 1.0) < 2e-3
+                lst = (await c.call("run.list"))["result"]
+                assert any(x["run_id"] == st["run_id"] for x in lst)
+                err = await c.call("nope.method")
+                assert err["error"]["data"]["kind"] == "not_supported"
+    asyncio.run(main())

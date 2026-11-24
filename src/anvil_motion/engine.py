@@ -1,0 +1,62 @@
+"""Fetch the assembly from the anvil engine (CONTRACT 51.2) into the spec motion builds from.
+
+Needs E's assembly.get, part.mass_properties and geometry.faces. Until the engine
+ships them, the error says which method is missing rather than guessing.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+
+class EngineError(Exception):
+    def __init__(self, message: str, kind: str = "runtime"):
+        super().__init__(message)
+        self.kind = kind
+
+
+async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | None]:
+    from websockets.asyncio.client import connect
+    try:
+        ws = await connect(url, max_size=256 * 2 ** 20)
+    except OSError as e:
+        raise EngineError(f"the anvil engine is not reachable at {url}: {e}") from e
+    n = 0
+
+    async def call(method: str, **params) -> Any:
+        nonlocal n
+        n += 1
+        await ws.send(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}))
+        while True:
+            msg = json.loads(await ws.recv())
+            if msg.get("id") == n:
+                if "error" in msg:
+                    err = msg["error"]
+                    kind = (err.get("data") or {}).get("kind", "runtime")
+                    if err.get("code") == -32601 or "unknown method" in str(err.get("message", "")).lower():
+                        raise EngineError(f"the engine has no {method} yet (CONTRACT 51.2, anvil-f8)", "not_supported")
+                    raise EngineError(f"engine {method}: {err.get('message')}", kind)
+                return msg.get("result")
+
+    try:
+        await call("engine.hello", client="anvil-motion")
+        if project:
+            await call("project.open", path=project)
+        doc = await call("project.get")
+        asm = await call("assembly.get")
+        parts: dict[str, dict] = {}
+        for inst in asm.get("instances", []):
+            pid = inst["part"]
+            if pid not in parts:
+                mp = await call("part.mass_properties", part=pid)
+                faces = await call("geometry.faces", part=pid)
+                parts[pid] = {"mass": mp["mass"], "com": mp["com"], "inertia": mp["inertia"],
+                              "faces": faces.get("faces", faces) if isinstance(faces, dict) else faces}
+        spec = {"name": (doc or {}).get("name", "assembly"), "revision": asm.get("revision", 0),
+                "instances": [{**{k: v for k, v in i.items()}, **parts[i["part"]]} for i in asm.get("instances", [])],
+                "surfaces": asm.get("surfaces", []),
+                "studies": [s for s in (doc or {}).get("studies", []) if s.get("kind") == "motion"]}
+        return spec, (doc or {}).get("path")
+    finally:
+        await ws.close()

@@ -289,3 +289,93 @@ def joints_for_model(seats: list[Seat]) -> list[dict]:
             j["limits"] = s.limits
         out.append(j)
     return out
+
+
+# ---------------------------------------------------------------- snapping (place.preview)
+
+CAPTURE_DIST = 5e-3  # a dragged shaft within 5 mm of a bore's axis snaps into it
+CAPTURE_ANG = math.radians(10)
+
+
+def _rot_between(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Quaternion of the smallest rotation taking unit vector a onto b."""
+    from .spatial import axis_angle_quat
+    c = float(np.clip(np.dot(a, b), -1, 1))
+    ax = np.cross(a, b)
+    if np.linalg.norm(ax) < 1e-12:
+        if c > 0:
+            return np.array([1.0, 0, 0, 0])
+        ax = np.cross(a, [1.0, 0, 0] if abs(a[0]) < 0.9 else [0, 1.0, 0])
+    return axis_angle_quat(ax, math.acos(c))
+
+
+def snap(moving: str, pose: Pose, faces: dict[str, list[dict]], poses: dict[str, Pose]) -> tuple[Pose, list[dict]] | None:
+    """The nearest seated pose for `moving` dropped at `pose`, or None.
+
+    Candidates: shaft/bore pairs whose radii fit (strict), axes within 10 deg and 5 mm;
+    ball/socket within 5 mm; flat faces facing each other within 10 deg and 5 mm (flush).
+    The best candidate is the one needing the smallest move. Its snapped pose aligns the
+    axes (or faces) exactly and keeps the dragged position along the free direction.
+    """
+    from .spatial import quat_mul
+    mine = world_faces(moving, pose, faces.get(moving, []))
+    best = None  # (cost, Pose, seated_on)
+    for other, op in poses.items():
+        if other == moving:
+            continue
+        theirs = world_faces(other, op, faces.get(other, []))
+        for f in mine:
+            for g in theirs:
+                cand = None
+                if f.type == "cylinder" and g.type == "cylinder" and f.d["inner"] != g.d["inner"]:
+                    shaft, bore = (f, g) if not f.d["inner"] else (g, f)
+                    clr = bore.d["r"] - shaft.d["r"]
+                    if not (-PRESS_MAX <= clr <= FIT_MAX):
+                        continue
+                    a_m, a_o = f.d["ax"], g.d["ax"]
+                    if np.dot(a_m, a_o) < 0:
+                        a_o = -a_o
+                    ang = math.acos(float(np.clip(np.dot(a_m, a_o), -1, 1)))
+                    if ang > CAPTURE_ANG:
+                        continue
+                    q = _rot_between(a_m, a_o)
+                    rot = Pose([0, 0, 0], q)
+                    # rotate the moving part about its own face origin, then shift onto the axis line
+                    o_m = f.d["o"]
+                    new = Pose(o_m, [1, 0, 0, 0]) * rot * Pose(-o_m, [1, 0, 0, 0]) * pose
+                    w = g.d["o"] - o_m
+                    shift = w - np.dot(w, a_o) * a_o
+                    if np.linalg.norm(shift) > CAPTURE_DIST:
+                        continue
+                    new = Pose(new.p + shift, new.q)
+                    cand = (np.linalg.norm(shift) + 0.01 * ang, new)
+                elif f.type == "sphere" and g.type == "sphere" and f.d["inner"] != g.d["inner"]:
+                    clr = (g.d["r"] - f.d["r"]) if g.d["inner"] else (f.d["r"] - g.d["r"])
+                    if not (-PRESS_MAX <= clr <= FIT_MAX):
+                        continue
+                    shift = g.d["c"] - f.d["c"]
+                    if np.linalg.norm(shift) > CAPTURE_DIST:
+                        continue
+                    cand = (float(np.linalg.norm(shift)), Pose(pose.p + shift, pose.q))
+                elif f.type == "plane" and g.type == "plane":
+                    n_m, n_o = f.d["n"], g.d["n"]
+                    c = float(np.dot(n_m, -n_o))
+                    if c < math.cos(CAPTURE_ANG):
+                        continue
+                    gap = float(np.dot(f.d["o"] - g.d["o"], n_o))
+                    if abs(gap) > CAPTURE_DIST:
+                        continue
+                    q = _rot_between(n_m, -n_o)
+                    o_m = f.d["o"]
+                    new = Pose(o_m, [1, 0, 0, 0]) * Pose([0, 0, 0], q) * Pose(-o_m, [1, 0, 0, 0]) * pose
+                    new = Pose(new.p - gap * n_o, new.q)
+                    # only if the faces actually overlap once flush
+                    f2 = world_faces(moving, new, [next(x for x in faces[moving] if x["ref"] == f.ref)])[0]
+                    if not _plane_contact(f2, g):
+                        continue
+                    cand = (abs(gap) + 0.01 * math.acos(min(1.0, c)) + 1e-3, new)  # prefer axes over planes
+                if cand and (best is None or cand[0] < best[0]):
+                    best = (cand[0], cand[1], [{"instance": other, "face": g.ref}, {"instance": moving, "face": f.ref}])
+    if best is None:
+        return None
+    return best[1], best[2]

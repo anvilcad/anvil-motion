@@ -84,3 +84,21 @@ def test_bar_in_channel_is_slider_with_travel():
     # The bar centre at x = 0.1 can travel to x = -0.23 .. 0.23 (half-length 0.02 inside +-0.25).
     lo, hi = sorted([s.limits["min"] * np.sign(d[0]), s.limits["max"] * np.sign(d[0])])
     assert math.isclose(hi - lo, 0.46, abs_tol=1e-9)
+
+
+def test_snap_pin_into_bore():
+    from anvil_motion.seats import snap
+    faces = {"block": bore_block(), "arm": pin_arm()}
+    poses = {"block": Pose()}
+    dropped = Pose([0.002, 0.004, -0.001], axis_angle_quat([1, 0, 0], math.radians(4)))
+    r = snap("arm", dropped, faces, poses)
+    assert r is not None
+    new, on = r
+    seats, _ = recognise({"block": Pose(), "arm": new}, faces, ["block"])
+    assert seats and seats[0].kind in ("hinge", "cylindrical")
+    assert {"instance": "block", "face": "bore"} in on
+
+
+def test_no_snap_far_away():
+    from anvil_motion.seats import snap
+    assert snap("arm", Pose([0.05, 0, 0]), {"block": bore_block(), "arm": pin_arm()}, {"block": Pose()}) is None
