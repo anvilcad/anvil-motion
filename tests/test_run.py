@@ -10,13 +10,13 @@ from helpers import box, rod_x
 from test_seats import bore_block, pin_arm
 
 
-def arm_spec(mu=None):
-    """A 0.4 m, 0.2 kg arm on a pin (with shoulder and collar: a hinge about y) in a grounded block."""
+def arm_spec(mu=None, L=0.4, mass=0.2):
+    """An arm (default 0.4 m, 0.2 kg) on a pin (with shoulder and collar: a hinge about y) in a grounded block."""
     block = box("block", (0, 0, 0), (0.04, 0.02, 0.04), 1.0, grounded=True)
     block["faces"] = bore_block()
-    arm = rod_x("arm", 0, 0.4, mass=0.2)
+    arm = rod_x("arm", 0, L, mass=mass)
     arm["pose"]["pos"] = [0, 0, 0]
-    arm["com"] = [0.2, 0, 0]
+    arm["com"] = [L / 2, 0, 0]
     I = np.array(arm["inertia"])
     arm["inertia"] = I.tolist()
     arm["faces"] = pin_arm(collar=True, shoulder=True)

@@ -1,0 +1,22 @@
+{
+ "name": "main",
+ "revision": 3,
+ "board": "uno",
+ "parts": [
+  {
+   "id": "uno",
+   "type": "wokwi-arduino-uno"
+  },
+  {
+   "id": "sg90",
+   "type": "wokwi-servo"
+  }
+ ],
+ "wires": [
+  {
+   "id": "w1",
+   "from": "uno:9",
+   "to": "sg90:PWM"
+  }
+ ]
+}

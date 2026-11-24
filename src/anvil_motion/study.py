@@ -428,9 +428,10 @@ def eval_requirement(text: str, arrays: dict[str, Any]) -> tuple[bool, str]:
     if len(m) != 3:
         raise E.StudyError(f"requirement {text!r}: needs a comparison (<, <=, >, >=)")
     lhs, op, rhs = m
-    fns = {"tmax_": sp.Function("tmax_"), "tmin_": sp.Function("tmin_"), "abs": sp.Abs, "sqrt": sp.sqrt,
+    fns = {"tmax_": sp.Function("tmax_"), "tmin_": sp.Function("tmin_"), "final": sp.Function("final"),
+           "max_t": sp.Function("tmax_"), "min_t": sp.Function("tmin_"), "abs": sp.Abs, "sqrt": sp.sqrt,
            "exp": sp.exp, "pi": sp.pi, "max": sp.Max, "min": sp.Min}
-    mods = [{"tmax_": np.max, "tmin_": np.min, "Max": np.maximum, "Min": np.minimum}, "numpy"]
+    mods = [{"tmax_": np.max, "tmin_": np.min, "final": lambda x: np.asarray(x)[-1] if np.ndim(x) else x, "Max": np.maximum, "Min": np.minimum}, "numpy"]
     vals = []
     for side in (lhs, rhs):
         idents = set(re.findall(r"[A-Za-z_]\w*", side)) - set(fns)

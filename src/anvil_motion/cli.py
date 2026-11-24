@@ -47,7 +47,12 @@ def main(argv: list[str] | None = None) -> int:
     if a.study:
         p = Path(a.study)
         study = json.loads(p.read_text()) if p.exists() else next(s for s in spec.get("studies", []) if s["id"] == a.study)
-    c = compile_study(study, asm.seat_map, asm.instance_ids) if study else None
+    from anvil_lang.expr import StudyError
+    try:
+        c = compile_study(study, asm.seat_map, asm.instance_ids) if study else None
+    except StudyError as e:
+        print(f"study error ({e.kind}{', ' + e.where if e.where else ''}): {e}", file=sys.stderr)
+        return 2
     res = asyncio.run(Run("cli", asm.built, c, asm.seats, spec.get("surfaces", []), RunOptions(realtime=False)).execute())
     if a.json:
         print(json.dumps({k: v for k, v in res.items() if not k.startswith("_")}, default=float))
