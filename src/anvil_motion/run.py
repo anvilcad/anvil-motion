@@ -414,10 +414,31 @@ class Run:
     _pending: list = field(default_factory=list)
     _link_two_way: bool = False
 
+    def submit_inputs(self, entries: list[dict]) -> dict:
+        """Several inputs applied together at one exchange (a joystick's x and y, a gamepad poll):
+        validated first, then queued as one group, so none lands without the others."""
+        staged = []
+        saved, self._pending = self._pending, []
+        try:
+            for e in entries:
+                self.submit_input(e)
+            staged = self._pending
+        finally:
+            self._pending = saved
+        group = {"kind": "group", "items": staged}
+        self._pending.append(group)
+        return {"queued": True, "count": len(staged),
+                "clamped": [i.get("name") for i in staged if i.get("clamped")]}
+
     def submit_input(self, entry: dict) -> dict:
         """A live input (CONTRACT 55): a study control applies from the next physics step, a board
         input at the start of the next exchange. Both are recorded with the step they took effect."""
         c = self.study
+        if "serial" in entry:
+            if not self._link_two_way:
+                raise RunError("serial input needs a firmware-coupled run started with interactive: true", "validation")
+            self._pending.append({"kind": "board", "serial": str(entry["serial"])})
+            return {"queued": True, "applies": "at the start of the next exchange"}
         if "part" in entry:
             if not self._link_two_way:
                 raise RunError("board inputs need a firmware-coupled run started with interactive: true "
@@ -443,7 +464,7 @@ class Run:
             v = max(lo, v)
         if hi is not None:
             v = min(hi, v)
-        self._pending.append({"kind": "control", "name": name, "value_si": v, "value": entry["value"]})
+        self._pending.append({"kind": "control", "name": name, "value_si": v, "value": entry["value"], "clamped": clamped})
         return {"queued": True, "clamped": clamped, "applies": "from the next physics step"}
     state: str = "new"
     _pause: asyncio.Event = field(default_factory=asyncio.Event)
@@ -455,6 +476,14 @@ class Run:
     def pause(self):
         self._pause.clear()
         self.state = "paused"
+
+    def step_once(self, exchanges: int = 1) -> int:
+        """While paused: advance `exchanges` exchange intervals (the coupling's exchange, or 5 ms of
+        physics when nothing is coupled), emit the frame where it stops, and pause again."""
+        n = max(1, int(exchanges)) * getattr(self, "_steps_per_ex", 1)
+        self._step_until = getattr(self, "_step", 0) + n
+        self._pause.set()
+        return n
 
     def resume(self):
         self._pause.set()
@@ -527,7 +556,7 @@ class Run:
         ctrl = {n: d["default_si"] for n, d in (c.controls if c else {}).items()}
         board_due: list[dict] = []  # board inputs waiting for the next exchange
         applied_since_frame: list[dict] = []
-        replay = sorted(self.opts.replay or [], key=lambda e: e["step"])
+        replay = sorted(self.opts.replay or [], key=lambda e: e["t_sim"])
         self._link_two_way = bool(link and not one_way)
         if self.opts.interactive:
             self.opts.frame_hz = max(self.opts.frame_hz, 60.0)
@@ -607,6 +636,7 @@ class Run:
         wall0 = time.perf_counter()
         busy = 0.0
         nsteps = int(round(t_end / dt))
+        self._steps_per_ex = max(1, n_ex if (link and not one_way) else int(round(0.005 / dt)))
         self.state = "running"
         status = "ok"
         err = None
@@ -615,6 +645,18 @@ class Run:
                 if self._stop:
                     status = "stopped"
                     break
+                self._step = step
+                if getattr(self, "_step_until", None) is not None and step >= self._step_until:
+                    self._step_until = None
+                    self._pause.clear()
+                    self.state = "paused"
+                    if self.notify:
+                        await self.notify("motion.frame", {"run_id": self.run_id, "frame": frame_no + 1, "t_sim": d.time,
+                                                           "stepped": True, "progress": min(1.0, d.time / t_end),
+                                                           "poses": {i: {"pos": d.xpos[bid].tolist(), "quat": d.xquat[bid].tolist()}
+                                                                     for i, bid in zip(insts, bids)},
+                                                           **({"firmware": link.take_outputs()} if link else {})})
+                        frame_no += 1
                 if not self._pause.is_set():
                     pw = time.perf_counter()
                     await self._pause.wait()
@@ -623,9 +665,15 @@ class Run:
                 t = d.time
                 due = list(self._pending)
                 self._pending.clear()
-                while replay and replay[0]["step"] <= step:
+                # Replay by simulated time, so it still works after the firmware, the geometry or dt
+                # changed ("did my fix work for the same presses?"); with nothing changed it is the
+                # same step, so the run is reproduced exactly.
+                while replay and replay[0]["t_sim"] <= t + 1e-12:
                     due.append(replay.pop(0))
+                flat = []
                 for e in due:
+                    flat.extend(e["items"] if e.get("kind") == "group" else [e])
+                for e in flat:
                     if e["kind"] == "control":
                         ctrl[e["name"]] = e["value_si"]
                         rec = {"t_sim": t, "step": step, "kind": "control", "name": e["name"],
@@ -697,11 +745,13 @@ class Run:
                         # Two-way: every n_ex steps send the inputs as they are now and get n_ex
                         # per-step summaries back; n_ex = 1 is exactly the old 1 ms lockstep.
                         if not ex_buf:
-                            sent = pin_inputs + [{"part": e["part"], "control": e["control"], "value": e["value"]}
+                            sent = pin_inputs + [({"serial": e["serial"]} if "serial" in e else
+                                                  {"part": e["part"], "control": e["control"], "value": e["value"]})
                                                  for e in board_due]
                             for e in board_due:
-                                rec = {"t_sim": d.time, "step": step + 1, "kind": "board", "part": e["part"],
-                                       "control": e["control"], "value": e["value"]}
+                                rec = {"t_sim": d.time, "step": step + 1, "kind": "board",
+                                       **({"serial": e["serial"]} if "serial" in e else
+                                          {"part": e["part"], "control": e["control"], "value": e["value"]})}
                                 self.input_log.append(rec)
                                 applied_since_frame.append(rec)
                             board_due = []
@@ -767,10 +817,15 @@ class Run:
                     if rate < 0.9 and self.notify:
                         # It cannot keep up live: say so once, compute ahead with progress, and let the
                         # client play the recording back at true speed (run.play) when it is done.
-                        await self.notify("motion.mode", {"run_id": self.run_id, "mode": "computing", "rate": rate,
+                        # An interactive run cannot compute ahead (its inputs are not known yet): it runs
+                        # live but slowed, and says so; the input latency bar is waived for it.
+                        mode = "slow" if self.opts.interactive else "computing"
+                        await self.notify("motion.mode", {"run_id": self.run_id, "mode": mode, "rate": rate,
                                                           "eta_s": (t_end - d.time) / max(rate, 1e-9),
-                                                          "detail": f"computing at {rate:.2f}x real time; "
-                                                                    "it will play back at true speed when done"})
+                                                          "detail": (f"running live at {rate:.2f}x real time: inputs still apply at "
+                                                                     "the next exchange, in simulated time" if mode == "slow" else
+                                                                     f"computing at {rate:.2f}x real time; "
+                                                                     "it will play back at true speed when done")})
                     announced = True
                 if self.opts.realtime:
                     ahead = d.time - (time.perf_counter() - wall0)

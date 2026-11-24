@@ -64,3 +64,56 @@ def test_live_control_latency_and_replay(tmp_path):
                 assert res2["series"]["ang"]["v"] == ang, "replay differs"
                 assert res2["inputs"][0]["step"] == log[0]["step"]
     asyncio.run(main())
+
+
+def test_batch_step_and_replay_after_a_change(tmp_path):
+    sp = spec()
+    sp["studies"][0]["controls"].append({"name": "gain", "unit": "1", "range": [0, 2], "default": 1})
+    sp["studies"][0]["equations"][0]["expr"] = sp["studies"][0]["equations"][0]["expr"].replace(
+        "Kp*(", "control(\"gain\")*Kp*(")
+
+    async def main():
+        svc = Service(None, tmp_path / "runs")
+        port = free_port()
+        async with serve(svc.connection, "127.0.0.1", port):
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2 ** 28) as ws:
+                c = Client(ws)
+                await c.call("assembly.load", spec=sp, runs_dir=str(tmp_path / "rec"))
+                st = (await c.call("run.start", study="steer", interactive=True))["result"]
+                await asyncio.sleep(0.2)
+                await c.call("run.pause", run_id=st["run_id"])
+                await asyncio.sleep(0.05)
+                # a batch lands as one: both controls at the same step
+                r = (await c.call("run.input", run_id=st["run_id"],
+                                  inputs=[{"control": "target", "value": 20}, {"control": "gain", "value": 5}]))["result"]
+                assert r["count"] == 2 and r["clamped"] == ["gain"], r
+                # step two exchanges (2 x 5 ms of physics) while paused
+                before = None
+                for m in c.notes[::-1]:
+                    if m.get("method") == "motion.frame":
+                        before = m["params"]["t_sim"]
+                        break
+                s = (await c.call("run.step", run_id=st["run_id"], exchanges=2))["result"]
+                assert s["steps"] == 10
+                m = await c.wait_any(("motion.frame",), timeout=5)
+                while not m["params"].get("stepped"):
+                    m = await c.wait_any(("motion.frame",), timeout=5)
+                await c.call("run.resume", run_id=st["run_id"])
+                await c.wait_any(("motion.done",), timeout=10)
+                res = (await c.call("run.result", run_id=st["run_id"]))["result"]
+                applied = res["inputs"]
+                assert len(applied) == 2 and applied[0]["step"] == applied[1]["step"]
+                assert applied[1]["value_si"] == 2.0  # clamped to the range
+                # replay after a change (dt 1 ms -> 0.5 ms): same inputs at the same simulated time
+                sp2 = copy.deepcopy(sp)
+                sp2["studies"][0]["time"]["dt"] = "0.5 ms"
+                await c.call("assembly.load", spec=sp2, runs_dir=str(tmp_path / "rec"))
+                rp = (await c.call("run.start", study="steer", realtime=False, replay_inputs=st["run_id"]))["result"]
+                await c.wait_any(("motion.done",), timeout=30)
+                res2 = (await c.call("run.result", run_id=rp["run_id"]))["result"]
+                t0 = applied[0]["t_sim"]
+                assert all(abs(e["t_sim"] - t0) <= 0.0005 + 1e-9 for e in res2["inputs"]), (t0, res2["inputs"])
+                print(f"\nbatch applied at step {applied[0]['step']} (t {t0:.3f} s); replay at dt 0.5 ms applied at "
+                      f"t {res2['inputs'][0]['t_sim']:.4f} s; final angle {res['series']['ang']['v'][-1]:.4f} vs "
+                      f"{res2['series']['ang']['v'][-1]:.4f} rad")
+    asyncio.run(main())

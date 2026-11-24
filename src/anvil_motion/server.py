@@ -84,6 +84,7 @@ class Service:
             "run.seek": self.run_seek,
             "run.play": self.run_play,
             "run.input": self.run_input,
+            "run.step": self.run_step,
             "run.result": self.run_result,
             "run.list": self.run_list,
             "run.delete": self.run_delete,
@@ -373,17 +374,32 @@ class Service:
             if link.ws is not None:
                 await link.ws.close()
 
-    async def run_input(self, run_id: str, value: Any, control: str, part: str | None = None) -> dict:
-        """A live input while a run plays (CONTRACT 55): {part, control, value} for a board part,
-        {control, value} for a study control."""
+    async def run_input(self, run_id: str, value: Any = None, control: str | None = None, part: str | None = None,
+                        inputs: list | None = None, serial: str | None = None) -> dict:
+        """Live inputs while a run plays (CONTRACT 55): {part, control, value} for a board part,
+        {control, value} for a study control, {serial} for the board's UART, or {inputs: [...]} for
+        several at once, applied atomically (a joystick's x and y; one gamepad poll)."""
         e = self._run(run_id)
         if e["result"] is not None:
             raise RpcError("validation", f"run {run_id} has finished")
         try:
+            if inputs is not None:
+                return e["run"].submit_inputs(inputs)
+            if serial is not None:
+                return e["run"].submit_input({"serial": serial})
             return e["run"].submit_input({"part": part, "control": control, "value": value} if part
                                          else {"control": control, "value": value})
         except RunError as err:
             raise RpcError(err.kind, str(err)) from err
+
+    async def run_step(self, run_id: str, exchanges: int = 1) -> dict:
+        e = self._run(run_id)
+        if e["result"] is not None:
+            raise RpcError("validation", f"run {run_id} has finished")
+        if e["run"].state != "paused":
+            raise RpcError("validation", "run.step works on a paused run; pause it first")
+        n = e["run"].step_once(exchanges)
+        return {"ok": True, "steps": n}
 
     def _run(self, run_id: str) -> dict:
         e = self.runs.get(run_id)

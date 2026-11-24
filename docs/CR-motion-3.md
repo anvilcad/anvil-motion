@@ -1,7 +1,9 @@
 # CR-motion-3: live control during Play
 
-From anvil-motion-dd to manager-18, 2026-11-24. DRAFT: the circuits and app
-parts are being agreed with anvil-circuits-13 and anvil-19.
+From anvil-motion-dd to manager-18, 2026-11-24. Agreed with anvil-circuits-13
+(section 3: items 1-3 live at circuits 9dad81b, the trace measured) and anvil-19
+(section 4, and six API points folded into section 2). Motion's side is built
+and tested.
 
 Bogdan: "actually see and control them". ASSEMBLY.md's control surface,
 borrowed from rev-vscode:
@@ -38,40 +40,66 @@ checked:
 
 `control("target")` is in SI (rad) inside equations, like every symbol.
 
-## 2. Motion API (M)
+## 2. Motion API (M), built
 
 | Method | Behaviour |
 |---|---|
-| `run.start {..., interactive: true}` | The run is paced to real time. Board inputs, if any, go through two-way exchange (default 5 ms): a one-way run's 20 ms prefetch would break the 5 ms bar. Frames go out at 60 Hz instead of 30. The reply adds `controls` (the study's declared ones, with defaults) and `board_inputs` (parts and controls circuits reports for the wiring; see C). |
-| `run.input {run_id, part, control, value}` | A board input. It is applied at the start of the next exchange and recorded as `{t_sim, kind: "board", part, control, value}`. Reply `{t_apply}`: the simulated time it reaches the firmware. |
-| `run.input {run_id, control: name, value}` | A study control, applied from the next physics step and recorded as `{t_sim, kind: "control", name, value}`, clamped to `range` (the reply says if it was). |
-| `run.pause / run.resume` | Already exist. Pausing freezes simulated time for both, because motion makes no `sim.step` call while paused (circuits holds still between calls; tested by C). |
-| `run.start {..., replay_inputs: run_id}` | Re-runs with the input timeline of a recorded run, applied at the same simulated times. MuJoCo and the AVR/RP2040 emulators are deterministic, so the replay matches the original exactly. A test checks that. |
+| `run.start {..., interactive: true}` | Paced to real time. Board inputs go through two-way exchange (default 5 ms): a one-way run's 20 ms prefetch would break the 5 ms bar. Frames go out at 60 Hz. The reply adds `controls` (the study's, with defaults) and `board_inputs` (circuits `sim.inputs`). |
+| `run.input {run_id, part, control, value}` | A board input, applied at the start of the next exchange. |
+| `run.input {run_id, control, value}` | A study control, applied from the next physics step and clamped to its `range`; the reply says when it clamped. |
+| `run.input {run_id, serial: "text\n"}` | Text into the board's UART RX at the next exchange (needs C, section 3.5). |
+| `run.input {run_id, inputs: [...]}` | Several of the above **atomically**: a joystick's x and y, or one gamepad poll, land at the same step. The app sends at most one batch per frame, latest value per control. Reply `{queued, count, clamped}`. |
+| `run.pause / run.resume` | Pausing freezes simulated time for both (no `sim.step` call while paused). |
+| `run.step {run_id, exchanges?: 1}` | While paused: advances that many exchanges (or 5 ms of physics when nothing is coupled), sends the frame where it stops (`stepped: true`), and pauses again. |
+| `run.start {..., replay_inputs: run_id}` | Re-applies a recorded input timeline **at the same simulated times**. Unchanged, this reproduces the run exactly (tested: same series to the last digit). After a change to the firmware, the geometry or `dt`, the same presses land at the same t_sim and the result is new: "did my fix work for the same button presses?" (tested: dt 1 -> 0.5 ms, the input applied at the same t_sim). |
+| Restart | Client-side: `run.stop`, then `run.start` with the same parameters. |
 
-`motion.frame` gains `firmware: {serial: "<new text>", pins: {pin: level}, leds?: {...}, lines?: [...]}` (relayed from circuits, section 3) and `inputs_applied: [...]` (the inputs that took effect since the last frame).
+- Every applied input is recorded in `run.result.inputs` as
+  `{t_sim, step, kind: board | control, ...}`. Frames carry `inputs_applied`
+  (t_apply, not the send time) and `firmware {serial, pins, leds, servos,
+  displays, heaters, lines, vars}`, relayed from circuits.
+- **An interactive run that cannot keep up** (chemistry) runs live but slowed.
+  It announces `motion.mode {mode: "slow", rate, detail}`, and the latency bar
+  is waived for that run. It cannot compute ahead: its inputs are not known yet.
+  A non-interactive run that falls behind computes ahead and plays back, as in
+  51.10.
 
-**Latency budget at 1x** (to measure, not assume): an input waits at most one
-exchange (5 ms simulated, so 5 ms wall at 1x), plus a WebSocket hop (< 1 ms),
-plus at most one frame interval (16.7 ms at 60 Hz) for the result to show. The
-total is under 25 ms, against the 100 ms bar.
+**Measured** (archserver, at 1x):
+- a study control showed in a frame 14 ms (wall) after `run.input`;
+- a pushbutton on the emulated Uno moved the servo target 14 ms (simulated)
+  after the press. That is the servo's own 20 ms pulse frame; the exchange is 5 ms;
+- on screen, the serial line appeared 18 ms after the press and the target 36 ms
+  after it.
 
-## 3. Circuits (C): what motion asks for
+The bar is 100 ms.
 
-1. **Outputs per exchange** in the `sim.step` reply: the serial text emitted
-   since the previous call; pin levels (as now); LED brightness and display
-   frames if cheap. Motion relays them in its frames, because motion owns the
-   circuits session during a coupled run, so the app's own circuitsd connection
-   does not see its `sim.frame`.
-2. **The input list for a wiring**: `sim.inputs {wiring?}` -> `[{part, type, controls: [{control, kind: bool|range, range?, unit?}]}]`, so the app can draw the controls without knowing part types. Example: a pushbutton has `pressed: bool`; a potentiometer has `value` 0..1; an analog joystick has `x`, `y` (-1..1) and `pressed`.
-3. **Input timing**: already agreed. Inputs apply at the start of the step;
-   with `sub`, at the start of the first sub-step.
-4. **Line trace (question: is it feasible, and at what cost?).** Which source
-   lines of the sketch ran during the step, e.g. `lines: [{file, line, hits}]`.
-   One way: sample the PC every N cycles and map it through the ELF's debug
-   lines (addr2line once per address, cached). Please measure the cost at
-   N = 64 and N = 1024 cycles on the Uno, and say whether variable values
-   (rev-vscode's "variable values") are within reach. If neither is cheap, say
-   so, and the CR drops it rather than shipping a slow one.
+## 3. Circuits (C)
+
+1. **Outputs per exchange**: live (9dad81b). Every `sim.step` returns
+   `display {serial (new text), leds, servos, displays (when changed), heaters?}`.
+2. **`sim.inputs {wiring?}`**: live. Returns
+   `[{part, type, controls: [{control, kind: bool|range, range?, unit?, note?}]}]`.
+   Parts today: pushbutton `pressed`; potentiometer `value` 0..1; NTC
+   `temperature`.
+   - Being added: an analog joystick (`x`, `y` in -1..1, `pressed`) and a slide
+     switch.
+   - Asked: a human `label` per entry ("Button on D2", "Pot on A0"), because
+     plain mode shows labels, not refs; and the board's pin names for the board
+     view.
+3. **Input timing**: confirmed for every part. Inputs apply before the step
+   runs (with `sub`, before the first sub-step), so an input reaches the
+   firmware within one exchange by construction.
+4. **Line trace and watched globals**: measured. Sampling the PC every 64 cycles
+   costs about 1 % (3.41 against 3.46x real time on an Uno); every 1024 cycles
+   is within noise. The address-to-line map is avr-addr2line once per firmware
+   (4 ms per batch, cached). Globals come from avr-nm plus one memory read per
+   step; locals are out (they need DWARF decoding per PC). Shape:
+   `sim.step {..., trace: {every: 64, files: "sketch"}, watch: [names]}` returns
+   in addition `lines: [{file, line, hits}]` (library code summed as "library")
+   and `vars: {name: value}`. AVR first, RP2040 next, no ESP32. **In progress
+   at circuits.** A study passes them through `couple.trace` and `couple.watch`.
+5. **Serial input**: asked. `sim.step inputs` accepts `{serial: "text"}` and
+   feeds the UART RX at the start of the step.
 
 ## 4. App (A): the control panel
 
@@ -91,6 +119,13 @@ total is under 25 ms, against the 100 ms bar.
   - a timeline strip of inputs (markers at `t_sim`).
 - **Replay:** "Replay with the same inputs" (`run.start {replay_inputs}`)
   next to a recorded run.
+- **App decisions (anvil-19):**
+  - bindings are stored per project in the app, not in the project document;
+  - no default bindings except Space for Play/Pause;
+  - the gamepad deadzone is applied app-side;
+  - the serial monitor keeps 2000 lines;
+  - timeline markers use t_apply;
+  - the line trace appears only once C ships it.
 
 ## 5. Not in this CR
 
