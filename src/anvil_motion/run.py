@@ -305,6 +305,8 @@ class RunOptions:
     record_every: int = 1  # physics steps per recorded sample
     dt: float | None = None  # overrides the study's (time_convergence reruns)
     t_end: float | None = None
+    exchange: float | None = None  # overrides couple.exchange (exchange_convergence reruns)
+    checks: bool = True  # False inside a check's own rerun
 
 
 @dataclass
@@ -374,6 +376,8 @@ class Run:
         reactors: dict[str, ReactorBlock] = {}
         link: CircuitsLink | None = None
         one_way = False
+        n_ex = 1
+        ex_buf: list = []
         if c and c.couple:
             if c.couple.get("service", "anvil-circuits") != "anvil-circuits":
                 raise RunError(f"couple.service {c.couple.get('service')!r}: only anvil-circuits", "validation")
@@ -385,7 +389,13 @@ class Run:
                 notes.append(f"firmware coupling: one-way (no inputs to the firmware), {link.CHUNK * 1e3:.0f} ms chunks "
                              "of 1-step pin summaries, pipelined; identical to lockstep")
             else:
-                notes.append("firmware coupling: two-way, lockstep every step")
+                from anvil_lang import units as _U
+                ex = self.opts.exchange or float(_U.quantity(c.couple.get("exchange", "5 ms")).to("s").magnitude)
+                n_ex = max(1, int(round(ex / (self.opts.dt or c.dt))))
+                ex = n_ex * (self.opts.dt or c.dt)
+                notes.append(f"firmware coupling: two-way; sensor inputs to the firmware are sampled every {ex * 1e3:g} ms "
+                             f"(sample-and-hold), pin outputs come back every step" +
+                             ("" if n_ex > 1 else " (lockstep)"))
         y = list(c.y0) if c else []
         u = [0.0] * (len(c.inputs) if c else 0)
         na = len(c.alg_names) if c else 0
@@ -529,7 +539,13 @@ class Run:
                     if one_way:
                         await link.advance_chunked(dt)
                     else:
-                        await link.step(dt, pin_inputs)
+                        # Two-way: every n_ex steps send the inputs as they are now and get n_ex
+                        # per-step summaries back; n_ex = 1 is exactly the old 1 ms lockstep.
+                        if not ex_buf:
+                            r = await link.call("sim.step", seconds=n_ex * dt, sub=dt, pins=link.pins,
+                                                **({"inputs": pin_inputs} if pin_inputs else {}))
+                            ex_buf = [s_.get("pins", {}) for s_ in r.get("steps", [])] or [r.get("pins", {})]
+                        link.last = ex_buf.pop(0)
                 # monitors
                 for k in range(d.nefc):
                     ty = d.efc_type[k]
@@ -621,6 +637,34 @@ class Run:
             meta = c.series()
             for k, s in enumerate(meta):
                 series[s["name"]] = {"unit": s["unit"], "t": rec_t, "v": arr[:, k].tolist() if arr.size else []}
+        # Convergence checks rerun the study; they never run inside their own reruns.
+        if c and self.opts.checks and status == "ok":
+            keys = c.alg_names + c.y_names or [i.label for i in c.inputs]
+            if "time_convergence" in c.checks:
+                t0c = time.perf_counter()
+                fine = await Run(self.run_id + "-dt2", self.built, c, self.seats, self.surfaces,
+                                 RunOptions(realtime=False, dt=dt / 2, t_end=t_end, checks=False,
+                                            exchange=(n_ex * dt if link and not one_way else None))).execute()
+                if fine.get("status") == "error":
+                    checks.append({"name": "time_convergence", "status": "error",
+                                   "detail": f"the dt/2 rerun failed: {(fine.get('error') or {}).get('message')}"})
+                else:
+                  checks.append(_compare("time_convergence", series, fine.get("series", {}), keys, t_end,
+                                       f"rerun at dt/2 = {dt / 2 * 1e3:g} ms", time.perf_counter() - t0c))
+            if link and not one_way and n_ex > 1 and c.couple.get("exchange_check", True):
+                t_w = min(0.5, t_end)
+                t0c = time.perf_counter()
+                lock = await Run(self.run_id + "-ex1", self.built, c, self.seats, self.surfaces,
+                                 RunOptions(realtime=False, dt=dt, t_end=t_w, checks=False, exchange=dt)).execute()
+                if lock.get("status") == "error":
+                    checks.append({"name": "exchange_convergence", "status": "error",
+                                   "detail": f"the lockstep rerun failed: {(lock.get('error') or {}).get('message')}"})
+                else:
+                  checks.append(_compare("exchange_convergence", series, lock.get("series", {}), keys, t_w,
+                                       f"first {t_w:g} s rerun with inputs exchanged every step instead of every "
+                                       f"{n_ex * dt * 1e3:g} ms", time.perf_counter() - t0c))
+            if any(ch["status"] == "fail" for ch in checks[-2:] if ch["name"].endswith("convergence")):
+                status = "failed_checks"
         reqs = []
         if c and c.requirements and arr.size:
             arrays = {n: arr[:, k] for k, n in enumerate(names)}
@@ -638,6 +682,33 @@ class Run:
                 "duration_s": sim_t, "frames": len(rec_t), "dt": dt, "checks": checks, "checks_version": CHECKS_VERSION,
                 "requirements": reqs, "notes": notes, "series": series, "wall_s": wall,
                 "_poses": (insts, np.asarray(rec_pose, np.float32), np.asarray(rec_t, np.float32))}
+
+
+def _compare(name: str, main: dict, other: dict, keys: list[str], t_win: float, how: str, cost_s: float) -> dict:
+    """Worst difference of the declared outputs between two runs over [0, t_win], as a
+    fraction of each output's range in the main run; fails above 1 %."""
+    worst, worst_key = -1.0, None
+    for k in keys:
+        a, b = main.get(k), other.get(k)
+        if not a or not b or not a["t"] or not b["t"]:
+            continue
+        ta, va = np.asarray(a["t"]), np.asarray(a["v"], float)
+        tb, vb = np.asarray(b["t"]), np.asarray(b["v"], float)
+        m = ta <= t_win - 1e-12
+        if not m.any():
+            continue
+        vb_i = np.interp(ta[m], tb, vb)
+        scale = max(float(np.ptp(va[m])), float(np.max(np.abs(va[m]))), 1e-12)
+        e = float(np.max(np.abs(va[m] - vb_i))) / scale
+        if e > worst:
+            worst, worst_key = e, k
+    if worst_key is None:
+        if keys and all(k in main and k in other for k in keys):
+            return {"name": name, "status": "pass", "detail": f"{how}: identical; check cost {cost_s:.1f} s"}
+        missing = [k for k in keys if k not in main or k not in other][:3]
+        return {"name": name, "status": "not_run", "detail": f"no declared outputs to compare (missing {missing})"}
+    return {"name": name, "status": "pass" if worst <= 0.01 else "fail",
+            "detail": f"{how}: largest difference {100 * worst:.3f} % ({worst_key}); limit 1 %; check cost {cost_s:.1f} s"}
 
 
 def _seat_mu(seat: dict, surfaces: list[dict]) -> tuple[float | None, str]:

@@ -59,7 +59,7 @@ def spec():
             ],
             "apply": [{"force": "F", "on": "piston/cylinder"}],
             "time": {"end": end, "dt": "0.05 ms"},  # converged: 0.05 vs 0.025 ms within 0.6 %; 0.1 ms was 7 % off
-            "checks": ["units", "energy_balance"],
+            "checks": ["units", "energy_balance", "time_convergence"],
             "requirements": reqs,
         }
 
