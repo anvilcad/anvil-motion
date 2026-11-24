@@ -80,6 +80,7 @@ class Service:
             "run.resume": self.run_resume,
             "run.stop": self.run_stop,
             "run.seek": self.run_seek,
+            "run.play": self.run_play,
             "run.result": self.run_result,
             "run.list": self.run_list,
             "run.delete": self.run_delete,
@@ -340,6 +341,46 @@ class Service:
                  "values": {name: s["v"][k] for name, s in res["series"].items() if k < len(s["v"])}}
         await self.send(self.s, "motion.frame", frame)
         return {"ok": True, "t": float(ts[k])}
+
+    async def run_play(self, run_id: str, speed: float = 1.0, from_t: float = 0.0, frame_hz: float = 60.0) -> dict:
+        """Replays a recorded run as motion.frame notifications paced to the wall clock: speed 1 is
+        true speed, 0.01 is 100x slow motion (a 20 ms burn is a blink at true speed). Returns at once;
+        a motion.played notification marks the end."""
+        import numpy as np
+        e = self.runs.get(run_id)
+        res = e["result"] if e else None
+        if res is None or "_poses" not in res:
+            raise RpcError("validation", f"run {run_id} has no recorded poses in this session (still computing?)")
+        if not (1e-4 <= speed <= 100):
+            raise RpcError("validation", "speed must be within 0.0001 .. 100")
+        sess = self.s
+        insts, poses, ts = res["_poses"]
+        series = res["series"]
+
+        async def go():
+            t0 = asyncio.get_running_loop().time()
+            k = int(np.searchsorted(ts, from_t))
+            n = 0
+            while k < len(ts):
+                due = float(ts[k] - from_t) / speed
+                now = asyncio.get_running_loop().time() - t0
+                if due > now:
+                    await asyncio.sleep(min(due - now, 1.0 / frame_hz))
+                    continue
+                row = poses[k]
+                n += 1
+                await self.send(sess, "motion.frame", {
+                    "run_id": run_id, "frame": n, "t_sim": float(ts[k]), "playback": True, "speed": speed,
+                    "progress": float(ts[k]) / max(float(ts[-1]), 1e-12),
+                    "poses": {i: {"pos": row[7 * m:7 * m + 3].tolist(), "quat": row[7 * m + 3:7 * m + 7].tolist()}
+                              for m, i in enumerate(insts)},
+                    "values": {name: s_["v"][k] for name, s_ in series.items() if k < len(s_["v"])}})
+                # skip ahead to the next frame time
+                nxt = from_t + (asyncio.get_running_loop().time() - t0 + 1.0 / frame_hz) * speed
+                k = max(k + 1, int(np.searchsorted(ts, nxt)))
+            await self.send(sess, "motion.played", {"run_id": run_id, "frames": n})
+        asyncio.create_task(go())
+        return {"ok": True, "duration_wall_s": float(ts[-1] - from_t) / speed if len(ts) else 0.0}
 
     async def run_list(self) -> list:
         out = {}

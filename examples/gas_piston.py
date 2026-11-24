@@ -58,15 +58,18 @@ def spec():
                 {"id": "Vg", "kind": "algebraic", "expr": "Vg = gas.V"},
             ],
             "apply": [{"force": "F", "on": "piston/cylinder"}],
-            "time": {"end": end, "dt": "0.05 ms"},  # converged: 0.05 vs 0.025 ms within 0.6 %; 0.1 ms was 7 % off
+            "time": {"end": end, "dt": dt},
             "checks": ["units", "energy_balance", "time_convergence"],
             "requirements": reqs,
         }
 
     return {"name": "gas-piston", "revision": 1, "instances": [cylinder, piston], "surfaces": [],
             "studies": [
+                # inert: 0.025 ms (dt/2 within 0.45 %); at 0.05 ms the piston's strike on the bore end
+                # put it at 0.90 %, too close to the 1 % limit. burn: 0.05 ms (dt/2 within 0.63 %;
+                # 0.1 ms was 7 % off, 1 ms 3.6x: a coarse step burns the charge at frozen volume).
                 study("inert", "N2:1", "300 K", "Reversible adiabatic check: nitrogen at 1 atm, no reaction",
-                      [], end="20 ms"),
+                      [], end="20 ms", dt="0.025 ms"),
                 study("burn", "CH4:1, O2:2, N2:7.52", "1400 K",
                       "How hard does an autoigniting stoichiometric methane-air charge kick a 50 g piston?",
                       []),

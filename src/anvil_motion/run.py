@@ -178,10 +178,6 @@ class ReactorBlock:
         self.r = ct.IdealGasReactor(self.gas, volume=V0, clone=False)
         amb = ct.Solution(self.gas.source) if hasattr(self.gas, "source") else ct.Solution("gri30.yaml")
         self.env = ct.Reservoir(amb, clone=False)
-        # The piston is a wall of area 1 m^2 whose velocity is the volume rate, steered so the
-        # reactor's volume lands on the mechanism's volume at the end of every step. Cantera then
-        # does the p dV work and the kinetics in one CVODES integration that keeps its history
-        # (re-initialising per step cost 4.8 ms per 0.1 ms step: measured, 0.02x real time).
         self._vdot = 0.0
         self._q = 0.0
         self.wall = ct.Wall(self.r, self.env, A=1.0)
@@ -189,6 +185,10 @@ class ReactorBlock:
         self.wall.heat_flux = lambda t: self._q
         self.net = ct.ReactorNet([self.r])
         self.t = 0.0
+        self._steps = 0
+        self.frozen_steps = 0
+        self._probe = ct.Solution(self.gas.source) if hasattr(self.gas, "source") else None
+        self._frozen = False
 
     def state(self) -> dict:
         if self.r is None:  # before start(): the initial mixture; its volume is not known yet
@@ -196,14 +196,59 @@ class ReactorBlock:
         ph = self.r.phase  # "thermo" is deprecated after Cantera 3.2
         return {"p": ph.P, "T": ph.T, "V": self.r.volume}
 
+    # Coupling the volume to the gas, and what each choice measured (gri30, 0.05 ms steps):
+    # - reacting gas: a Cantera Wall whose velocity lands the reactor on the mechanism's volume
+    #   each step. Accurate (dt/2 within 0.6 %) but ~1 ms per step: every change of velocity makes
+    #   CVODES restart. Splitting the kinetics off at a coarser interval was slower (2.4 ms, a
+    #   reinitialise per call) AND wrong (dt/2 differed by 61 %), so it is not used;
+    # - gas at chemical equilibrium (inert, or burned out): nothing reacts, so the step is the
+    #   exact isentrope (entropy held, new volume) minus the heat lost: no CVODES, microseconds.
+    #   A first-order p dV update drifted 4 % over an 8x expansion; the isentrope is exact.
+    EQ_EVERY = 50
+    EQ_TOL = 1e-6
+
     def step(self, V_new: float, Q_loss: float, dt: float):
         if V_new <= 0:
             raise RunError(f"reactor {self.id}: volume went to {V_new} m^3", "solver")
-        # Cantera: positive wall velocity moves the wall into the right side (the reactor grows).
-        self._vdot = (V_new - self.r.volume) / dt
-        self._q = Q_loss  # heat flux from left (reactor) to right (ambient), W over 1 m^2
         self.t += dt
-        self.net.advance(self.t)
+        if self._steps % self.EQ_EVERY == 0:
+            frozen = self._at_equilibrium()
+            if self._frozen and not frozen:  # back to kinetics: CVODES starts from the current state
+                self.r.syncState()
+                self.net.reinitialize()
+                self.net.time  # noqa: B018
+            self._frozen = frozen
+        self._steps += 1
+        if self._frozen:
+            self.frozen_steps += 1
+            ph = self.r.phase
+            m = self.r.mass
+            ph.SV = ph.entropy_mass, V_new / m
+            if Q_loss:
+                ph.UV = ph.int_energy_mass - Q_loss * dt / m, V_new / m
+            self.r.volume = V_new
+            self.r.syncState()
+            self._t_frozen = self.t
+            return
+        self._vdot = (V_new - self.r.volume) / dt
+        self._q = Q_loss
+        if getattr(self, "_t_frozen", None) is not None:  # resume the integrator's clock where physics is
+            self.net.reinitialize()
+            self._clock = self.net.time - (self.t - dt)
+            self._t_frozen = None
+        self.net.advance(self.t + getattr(self, "_clock", 0.0))
+
+    def _at_equilibrium(self) -> bool:
+        if self._probe is None:
+            return False
+        ph = self.r.phase
+        self._probe.TDY = ph.T, ph.density, ph.Y
+        x0 = self._probe.X.copy()
+        try:
+            self._probe.equilibrate("UV")
+        except Exception:
+            return False
+        return float(abs(self._probe.X - x0).max()) < self.EQ_TOL
 
 
 # ------------------------------------------------------------------ circuits link
@@ -467,6 +512,7 @@ class Run:
         lost: dict[str, float] = {}
         kept_every = max(1, int(round(0.1 / dt))) if (self.faces and seat_pairs) else 0
         frame_no = 0
+        announced = False
         last_frame_wall = 0.0
         last_poses = None
         wall0 = time.perf_counter()
@@ -602,6 +648,16 @@ class Run:
                                                        "eta_s": (time.perf_counter() - wall0) * (t_end - d.time) / max(d.time, 1e-9),
                                                        "poses": poses,
                                                        "values": {s["name"]: v for s, v in zip(c.series(), vals)} if c else {}})
+                if self.opts.realtime and not announced and step > 50 and time.perf_counter() - wall0 > 0.2:
+                    rate = d.time / (time.perf_counter() - wall0)
+                    if rate < 0.9 and self.notify:
+                        # It cannot keep up live: say so once, compute ahead with progress, and let the
+                        # client play the recording back at true speed (run.play) when it is done.
+                        await self.notify("motion.mode", {"run_id": self.run_id, "mode": "computing", "rate": rate,
+                                                          "eta_s": (t_end - d.time) / max(rate, 1e-9),
+                                                          "detail": f"computing at {rate:.2f}x real time; "
+                                                                    "it will play back at true speed when done"})
+                    announced = True
                 if self.opts.realtime:
                     ahead = d.time - (time.perf_counter() - wall0)
                     if ahead > 0.005:
