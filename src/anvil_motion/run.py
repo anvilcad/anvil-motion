@@ -430,17 +430,22 @@ class Run:
         return {"queued": True, "count": len(staged),
                 "clamped": [i.get("name") for i in staged if i.get("clamped")]}
 
+    def _accepts_board(self) -> bool:
+        # an interactive coupled run accepts board inputs from the start, even before its circuits link
+        # is up (they queue for the first exchange)
+        return self._link_two_way or bool(self.opts.interactive and self.study and self.study.couple)
+
     def submit_input(self, entry: dict) -> dict:
         """A live input (CONTRACT 55): a study control applies from the next physics step, a board
         input at the start of the next exchange. Both are recorded with the step they took effect."""
         c = self.study
         if "serial" in entry:
-            if not self._link_two_way:
+            if not self._accepts_board():
                 raise RunError("serial input needs a firmware-coupled run started with interactive: true", "validation")
             self._pending.append({"kind": "board", "serial": str(entry["serial"])})
             return {"queued": True, "applies": "at the start of the next exchange"}
         if "part" in entry:
-            if not self._link_two_way:
+            if not self._accepts_board():
                 raise RunError("board inputs need a firmware-coupled run started with interactive: true "
                                "(a one-way run prefetches 20 ms and would miss the 5 ms bar)", "validation")
             self._pending.append({"kind": "board", "part": entry["part"], "control": entry["control"],

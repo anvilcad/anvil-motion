@@ -96,8 +96,11 @@ The bar is 100 ms.
    step; locals are out (they need DWARF decoding per PC). Shape:
    `sim.step {..., trace: {every: 64, files: "sketch"}, watch: [names]}` returns
    in addition `lines: [{file, line, hits}]` (library code summed as "library")
-   and `vars: {name: value}`. AVR first, RP2040 next, no ESP32. **In progress
-   at circuits.** A study passes them through `couple.trace` and `couple.watch`.
+   and `vars: {name: value}`. AVR first, RP2040 next, no ESP32. **Live at
+   circuits**, together with the analog joystick and the slide switch. A study
+   passes them through `couple.trace` and `couple.watch` (types: `name:f32` and
+   so on). Checked through motion: the button sketch's frames carry line hits
+   (`button.ino:9`), `vars {was: 1}` after the press, and serial `pressed`.
 5. **Serial input**: asked. `sim.step inputs` accepts `{serial: "text"}` and
    feeds the UART RX at the start of the step.
 
