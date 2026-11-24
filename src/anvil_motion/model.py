@@ -210,14 +210,19 @@ def build(asm: dict, options: dict | None = None) -> Built:
                 mj.pos = jf.p
                 mj.axis = jf.rot(axis)
                 lim = j.get("limits")
-                rot_index = len(_MJ[j["type"]]) - 1
-                if lim and kind in ("hinge", "slide") and (j["type"] in ("hinge", "slider") or
-                                                           (k == rot_index and kind == "hinge")):
+                # Which MuJoCo joint the seat's limits belong to: a hinge's turn, a slider's or a
+                # cylindrical seat's SLIDE (seats.py gives cylindrical limits along the axis). This once
+                # put a cylindrical seat's slide limits on its rotation: a seated pin then fell out of
+                # its bore while seat_limits reported it resting (found by anvil-19, end to end).
+                limited_kind = {"hinge": "hinge", "slider": "slide", "cylindrical": "slide"}.get(j["type"])
+                if lim and kind == limited_kind:
                     lo, hi = _num(lim.get("min"), f"joint {j['id']}.limits.min"), _num(lim.get("max"), f"joint {j['id']}.limits.max")
                     if j["a"] != u:  # walked b -> a: coordinates flip sign
                         lo, hi = -hi, -lo
                     mj.limited = mujoco.mjtLimited.mjLIMITED_TRUE
                     mj.range = np.array([lo, hi])
+                    # Stiff stop: the default solref (0.02 s) let a 23 g pin sink 0.37 mm into its head stop.
+                    mj.solref_limit = np.array([2 * spec.option.timestep, 1.0])
                 elif lim and j["type"] == "ball":
                     warnings.append(f"joint {j['id']}: ball joint limits are not applied yet")
                 # MuJoCo 4 stores damping as a 3-vector (linear term first).

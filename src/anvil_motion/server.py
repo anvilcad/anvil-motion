@@ -230,7 +230,7 @@ class Service:
             await self.send(sess, method, params)
 
         run = Run(run_id, built.built, c, built.seats, asm.spec.get("surfaces", []),
-                  RunOptions(realtime=realtime, t_end=duration if (duration and not c) else None), notify)
+                  RunOptions(realtime=realtime, t_end=duration if (duration and not c) else None), notify, faces=built.faces)
         entry = {"run": run, "session": sess, "result": None, "study": (st or {}).get("id")}
         self.runs[run_id] = entry
 

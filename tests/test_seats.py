@@ -140,3 +140,32 @@ def test_snap_prefers_the_bore_then_seats_the_head():
     assert [s.kind for s in seats] == ["cylindrical"]  # the head stops it going down; it can lift out
     lim = seats[0].limits
     assert min(abs(lim["min"]), abs(lim["max"])) < 1e-9
+
+
+def test_headed_pin_rests_on_its_head_and_stays_in_the_bore():
+    """anvil-19's end-to-end repro: the pin seated in the bore must not fall through it."""
+    import asyncio
+    from anvil_motion.assembly import load
+    from anvil_motion.engine import normalise_faces
+    from anvil_motion.run import Run, RunOptions
+    blk = {"id": "block", "pose": {"pos": [0, 0, 0], "quat": [1, 0, 0, 0]}, "mass": 0.0822, "com": [0, 0, 0.01],
+           "inertia": [[1.4e-5, 0, 0], [0, 1.4e-5, 0], [0, 0, 2.2e-5]], "grounded": True, "faces": normalise_faces(ENGINE_BLOCK)}
+    pin = {"id": "pin", "pose": {"pos": [0, 0, -0.01], "quat": [1, 0, 0, 0]}, "mass": 0.0233, "com": [0, 0, 0.016],
+           "inertia": [[2e-6, 0, 0], [0, 2e-6, 0], [0, 0, 4e-7]], "faces": normalise_faces(ENGINE_PIN)}
+    asm = load({"instances": [blk, pin], "surfaces": []})
+    assert [s["kind"] for s in asm.seats] == ["cylindrical"]
+    frames = []
+
+    async def note(m, p):
+        if m == "motion.frame":
+            frames.append(p)
+    res = asyncio.run(Run("t", asm.built, None, asm.seats, [], RunOptions(realtime=False, t_end=0.2, frame_hz=1e9), note, faces=asm.faces).execute())
+    insts, poses, ts = res["_poses"]
+    z = poses[:, 7 * insts.index("pin") + 2]
+    assert abs(z.max() - z.min()) < 1e-4, (z.min(), z.max())  # it rests on its head
+    # what was streamed is what was simulated, at the same times
+    for f in frames:
+        if "pin" in f["poses"]:
+            k = int(np.argmin(np.abs(ts - f["t_sim"] + 1e-3)))  # frames are sent after the step: state at t_sim
+            assert abs(f["poses"]["pin"]["pos"][2] - z[min(k + 1, len(z) - 1)]) < 1e-4 or abs(f["poses"]["pin"]["pos"][2] - z[k]) < 1e-4
+    assert next(c for c in res["checks"] if c["name"] == "seat_kept")["status"] == "pass"

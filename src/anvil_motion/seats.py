@@ -239,19 +239,22 @@ def _classify(a: str, b: str, fd: dict) -> Seat | None:
             seat.notes.append(f"press fit: {(-clr) * 1e6:.0f} um interference; treated as fixed")
         elif len(sides) < 2:
             seat.kind = "cylindrical"
-            # Travel along the axis, in f's axis coordinate, from where it sits now: a shaft inside
-            # its bore may slide until it reaches either end of the bore (a piston); one that is only
-            # partly in may slide until it disengages. A stop on one side holds that side at 0.
-            if x.inst != b:  # coordinates are of the shaft's axis; the moving part may be the bore
-                s1, s2 = s2, s1
+            # Travel of the MOVING part b along ax (the seat frame's z is ax), from where it sits now.
+            # The shaft's travel relative to the bore, in its own axis coordinate: inside the bore it may
+            # slide until it reaches either end of the bore (a piston); partly in, until it disengages.
             lo_t = min(0.0, s2[0] - s1[0])
             hi_t = max(0.0, s2[1] - s1[1])
-            if hi_t - lo_t < 1e-9:  # partly engaged: slide out until disengaged
+            if hi_t - lo_t < 1e-9:
                 lo_t, hi_t = s2[0] - s1[1], s2[1] - s1[0]
-            sgn = 1.0 if np.dot(ax, seat.frame.rot([0, 0, 1])) > 0 else -1.0
-            lo_t, hi_t = sorted((sgn * lo_t, sgn * hi_t))
-            seat.limits = {"min": float(lo_t) if 1 not in sides else 0.0,
-                           "max": float(hi_t) if -1 not in sides else 0.0}
+            if x.inst != b:  # the bore is the moving part: its travel is the shaft's, reversed
+                lo_t, hi_t = -hi_t, -lo_t
+            # A stop: b's flat face with normal n touching the other part blocks b moving along n.
+            # sides holds sign(n . ax), so +1 blocks +ax travel and -1 blocks -ax travel.
+            if 1 in sides:
+                hi_t = 0.0
+            if -1 in sides:
+                lo_t = 0.0
+            seat.limits = {"min": float(lo_t), "max": float(hi_t)}
             seat.notes.append("no axial stop on " + ("either side" if not sides else "one side") +
                               "; it slides along the axis and disengages at the end of the overlap")
         if clr > 0:

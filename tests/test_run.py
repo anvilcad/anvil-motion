@@ -28,7 +28,7 @@ def arm_spec(mu=None, L=0.4, mass=0.2):
 
 def run(asm, study=None, **opts):
     c = compile_study(study, asm.seat_map, asm.instance_ids) if study else None
-    r = Run("t", asm.built, c, asm.seats, asm.spec.get("surfaces", []), RunOptions(realtime=False, **opts))
+    r = Run("t", asm.built, c, asm.seats, asm.spec.get("surfaces", []), RunOptions(realtime=False, **opts), faces=asm.faces)
     return asyncio.run(r.execute())
 
 

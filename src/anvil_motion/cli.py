@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\r  {100 * params['progress']:5.1f} %  t = {params['t_sim']:.3f} s  ETA {params['eta_s']:.0f} s ",
                   end="", file=sys.stderr, flush=True)
     res = asyncio.run(Run("cli", asm.built, c, asm.seats, spec.get("surfaces", []),
-                          RunOptions(realtime=False, frame_hz=2.0), progress).execute())
+                          RunOptions(realtime=False, frame_hz=2.0), progress, faces=asm.faces).execute())
     print("\r" + " " * 60 + "\r", end="", file=sys.stderr)
     if a.json:
         print(json.dumps({k: v for k, v in res.items() if not k.startswith("_")}, default=float))

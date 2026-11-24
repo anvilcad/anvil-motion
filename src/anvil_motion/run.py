@@ -319,6 +319,7 @@ class Run:
     opts: RunOptions
     notify: Notify | None = None
     params: dict = field(default_factory=dict)
+    faces: dict | None = None  # instance -> part-frame faces, for the seat_kept check
     state: str = "new"
     _pause: asyncio.Event = field(default_factory=asyncio.Event)
     _stop: bool = False
@@ -459,6 +460,12 @@ class Run:
         at_limit_steps: dict[str, int] = {}
         limited = [j for j in range(m.njnt) if m.jnt_limited[j]]
         seat_of_j = {j: sid for sid, jm in b.joints.items() for j in jm.mj_joints}
+        # seat_kept: the seats recognised at the start must still be recognisable from the
+        # poses during the run. It caught nothing until a pin fell out of its bore while every
+        # other check passed (a wrong limit); it is the guard for that whole class of bug.
+        seat_pairs = {(s_["a"], s_["b"]): s_["id"] for s_ in self.seats if s_["kind"] != "fixed"}
+        lost: dict[str, float] = {}
+        kept_every = max(1, int(round(0.1 / dt))) if (self.faces and seat_pairs) else 0
         frame_no = 0
         last_frame_wall = 0.0
         last_poses = None
@@ -572,6 +579,8 @@ class Run:
                     if q <= lo + 1e-4 or q >= hi - 1e-4:
                         sid = seat_of_j.get(j)
                         at_limit_steps[sid] = at_limit_steps.get(sid, 0) + 1
+                if kept_every and step % kept_every == 0:
+                    _seat_probe(d, b, self.faces, seat_pairs, lost, d.time)
                 if step % self.opts.record_every == 0:
                     rec_t.append(t)
                     rec_v.append(vals)
@@ -607,6 +616,8 @@ class Run:
                 await link.stop()
         wall = time.perf_counter() - wall0
         mujoco.mj_forward(m, d)  # positions after the last step, not before it
+        if kept_every:
+            _seat_probe(d, b, self.faces, seat_pairs, lost, d.time)
         mujoco.mj_energyPos(m, d)
         mujoco.mj_energyVel(m, d)
         E1 = float(d.energy[0] + d.energy[1])
@@ -626,6 +637,11 @@ class Run:
             {"name": "impact_penetration", "status": "info",
              "detail": f"peak contact depth {pen * 1e3:.3f} mm" + (f", {pen_where}" if pen_where else "") +
                        " (an impact transient of discrete contact detection at this time step)"},
+            ({"name": "seat_kept", "status": "fail" if lost else "pass",
+              "detail": ("; ".join(f"{sid} came apart by t = {tl:.3f} s" for sid, tl in lost.items())
+                         if lost else f"all {len(seat_pairs)} seats still engaged (checked every 0.1 s and at the end)")}
+             if kept_every else {"name": "seat_kept", "status": "not_run",
+                                 "detail": "no face data or no moving seats"}),
             {"name": "seat_limits", "status": "info",
              "detail": "; ".join(f"{sid} at its end stop for {n * dt:.3f} s" for sid, n in at_limit_steps.items()) or "no end stops reached"},
             {"name": "realtime", "status": "pass" if rtf_busy >= 1 else "fail",
@@ -694,6 +710,18 @@ class Run:
                 "duration_s": sim_t, "frames": len(rec_t), "dt": dt, "checks": checks, "checks_version": CHECKS_VERSION,
                 "requirements": reqs, "notes": notes, "series": series, "wall_s": wall,
                 "_poses": (insts, np.asarray(rec_pose, np.float32), np.asarray(rec_t, np.float32))}
+
+
+def _seat_probe(d, built: Built, faces: dict, pairs: dict, lost: dict, t: float) -> None:
+    from .seats import recognise
+    poses = {i: Pose(d.xpos[bid], d.xquat[bid]) for i, bid in built.body_of.items()}
+    grounded = [i for i in poses if built.model.body_parentid[built.body_of[i]] == 0
+                and built.model.body_jntnum[built.body_of[i]] == 0]
+    now = {(s_.a, s_.b) for s_ in recognise(poses, faces, grounded)[0]}
+    now |= {(b_, a_) for a_, b_ in now}
+    for pair, sid in pairs.items():
+        if pair not in now and sid not in lost:
+            lost[sid] = t
 
 
 def _compare(name: str, main: dict, other: dict, keys: list[str], t_win: float, how: str, cost_s: float) -> dict:

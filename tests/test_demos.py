@@ -18,7 +18,7 @@ def run_spec(spec, study_id):
     asm = load(spec)
     st = next(s for s in spec["studies"] if s["id"] == study_id)
     c = compile_study(st, asm.seat_map, asm.instance_ids)
-    return asm, asyncio.run(Run("t", asm.built, c, asm.seats, spec.get("surfaces", []), RunOptions(realtime=False)).execute())
+    return asm, asyncio.run(Run("t", asm.built, c, asm.seats, spec.get("surfaces", []), RunOptions(realtime=False), faces=asm.faces).execute())
 
 
 def test_motor_launch_flight_matches_projectile():

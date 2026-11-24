@@ -34,6 +34,10 @@ class Assembly:
         return {s["id"]: s for s in self.seats}
 
     @property
+    def faces(self) -> dict[str, list[dict]]:
+        return {i["id"]: i.get("faces") or [] for i in self.spec.get("instances", [])}
+
+    @property
     def instance_ids(self) -> set[str]:
         return set(self.built.body_of)
 
