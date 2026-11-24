@@ -36,4 +36,4 @@ dev = [
 ]
 
 [tool.uv.sources]
-anvil-lang = { git = "ssh://git@github.com/BogdanStamenovic/anvil-lang.git", rev = "756b03a97233a79f7c41c15f7a2fb979369a8c61" }
+anvil-lang = { git = "ssh://git@github.com/BogdanStamenovic/anvil-lang.git", rev = "1d8fd1f" }
