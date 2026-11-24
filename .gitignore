@@ -5,3 +5,4 @@ __pycache__/
 /runs/
 bench/.coacd-cache/
 bench/scene20-firmware/
+.anvil-motion/
