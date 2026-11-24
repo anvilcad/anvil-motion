@@ -34,6 +34,7 @@ _SEAT_RE = re.compile(r"\b(angle|omega|pos|vel|reaction)\(\s*([A-Za-z_][\w\-]*/[
 _POINT = r"([A-Za-z_][\w\-]*)(?:@\[\s*([^\]]*)\])?"
 _POINT_RE = re.compile(r"\b(pos_x|pos_y|pos_z|vel_x|vel_y|vel_z)\(\s*" + _POINT + r"\s*\)")
 _PAIR_RE = re.compile(r"\b(length|rate)\(\s*" + _POINT + r"\s*,\s*" + _POINT + r"\s*\)")
+_CONTROL_RE = re.compile(r"\bcontrol\(\s*\"([A-Za-z_]\w*)\"\s*\)")
 _PIN_RE = re.compile(r"\bpin\(\s*\"([A-Za-z0-9_]+)\"\s*\)\.(pulse|duty|level)\b")
 
 
@@ -57,11 +58,13 @@ class Provider(system.Provider):
 
     prefix = PREFIX
 
-    def __init__(self, seats: dict[str, dict], instances: set[str], reactors: set[str]):
+    def __init__(self, seats: dict[str, dict], instances: set[str], reactors: set[str],
+                 controls: dict[str, dict] | None = None):
         super().__init__()
         self.seats = seats
         self.instances = instances
         self.reactors = reactors
+        self.controls = controls or {}
 
     def _slot(self, kind, fn, args, unit, label) -> str:
         return self.slot(kind, fn, args, unit, label)
@@ -97,7 +100,16 @@ class Provider(system.Provider):
         def pin(m):
             return self._slot("pin", m.group(2), (m.group(1),), PIN_ATTRS[m.group(2)], m.group(0))
 
-        t = _SEAT_RE.sub(seat, text)
+        def control(m):
+            name = m.group(1)
+            c = self.controls.get(name)
+            if c is None:
+                raise E.StudyError(f"control({name!r}) is not declared in the study's \"controls\"; "
+                                   f"declared: {', '.join(sorted(self.controls)) or 'none'}", where=where)
+            return self._slot("control", "value", (name,), c.get("unit", ""), m.group(0))
+
+        t = _CONTROL_RE.sub(control, text)
+        t = _SEAT_RE.sub(seat, t)
         t = _PAIR_RE.sub(pair, t)
         t = _POINT_RE.sub(point, t)
         t = _PIN_RE.sub(pin, t)
@@ -146,6 +158,7 @@ class Compiled:
     metrics: list[dict] = field(default_factory=list)
     symtab: dict = field(default_factory=dict)
     free: list[str] = field(default_factory=list)  # parts the study means to fly free (projectiles)
+    controls: dict = field(default_factory=dict)  # name -> declaration + default_si, range_si
 
     def series(self) -> list[dict]:
         out = [{"name": n, "unit": u} for n, u in zip(self.alg_names, self.alg_units)]
@@ -181,7 +194,21 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
     if study.get("kind", "motion") != "motion":
         raise E.StudyError(f"study {study.get('id')!r} is kind {study.get('kind')!r}, not motion")
     reactors = study.get("reactors", [])
-    prov = Provider(seats, instances, {r["id"] for r in reactors})
+    controls = {}
+    for k, cdecl in enumerate(study.get("controls") or []):
+        w = f"controls[{k}]"
+        name = cdecl.get("name")
+        if not name or not re.fullmatch(r"[A-Za-z_]\w*", name):
+            raise E.StudyError(f"{w}: needs a name (letters, digits, _)", where=w)
+        unit = cdecl.get("unit", "")
+        lo, hi = (cdecl.get("range") or [None, None])
+        to_si = (lambda v, unit=unit: float(U.quantity(f"{v} {unit}" if unit else f"{v}").to_base_units().magnitude))
+        try:
+            controls[name] = {**cdecl, "unit": unit, "default_si": to_si(cdecl.get("default", 0)),
+                              "range_si": [to_si(lo) if lo is not None else None, to_si(hi) if hi is not None else None]}
+        except Exception as e:
+            raise E.StudyError(f"{w}: {e}", where=w) from None
+    prov = Provider(seats, instances, {r["id"] for r in reactors}, controls)
 
     # Every apply value and reactor expression goes to the System as an "extra": one fused function.
     extras: list[tuple[str, str]] = []
@@ -275,7 +302,7 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
     # the System's fn returns extras after the algebraic values and derivatives, as motion's always did
     return Compiled(sysm.y_names, sysm.y0, sysm.y_units, sysm.alg_names, sysm.alg_units, list(sysm.inputs), sysm.fn,
                     applies, reactors, reqs, list(study.get("checks") or ["units", "energy_balance"]), t_end, dt,
-                    study.get("couple"), sysm.values, sysm.warnings, mets, sysm.symtab, _free(study, instances))
+                    study.get("couple"), sysm.values, sysm.warnings, mets, sysm.symtab, _free(study, instances), controls)
 
 
 def _free(study: dict, instances: set[str]) -> list[str]:

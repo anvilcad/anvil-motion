@@ -83,6 +83,7 @@ class Service:
             "run.stop": self.run_stop,
             "run.seek": self.run_seek,
             "run.play": self.run_play,
+            "run.input": self.run_input,
             "run.result": self.run_result,
             "run.list": self.run_list,
             "run.delete": self.run_delete,
@@ -260,7 +261,8 @@ class Service:
 
     async def run_start(self, study: Any = None, overrides: dict | None = None, realtime: bool = True,
                         duration: float | None = None, couple: dict | None = None, time: dict | None = None,
-                        conditions: list | None = None) -> dict:
+                        conditions: list | None = None, interactive: bool = False,
+                        replay_inputs: str | None = None) -> dict:
         """couple/time merge into the study's own blocks for this run only; a check's remedy
         (checks[].remedy.run_start) is exactly such a set of parameters."""
         if couple or time:
@@ -289,8 +291,15 @@ class Service:
         async def notify(method: str, params: dict) -> None:
             await self.send(sess, method, params)
 
+        replay = None
+        if replay_inputs:
+            src = self.runs.get(replay_inputs, {}).get("result") or self._load_recorded(replay_inputs)
+            if src is None:
+                raise RpcError("validation", f"no recorded run {replay_inputs!r} to replay inputs from")
+            replay = [{**e, "value_si": e.get("value_si")} for e in src.get("inputs", [])]
         run = Run(run_id, built.built, c, built.seats, spec_run.get("surfaces", []),
-                  RunOptions(realtime=realtime, t_end=duration if (duration and not c) else None), notify, faces=built.faces)
+                  RunOptions(realtime=realtime or interactive, t_end=duration if (duration and not c) else None,
+                             interactive=interactive, replay=replay), notify, faces=built.faces)
         entry = {"run": run, "session": sess, "result": None, "study": (st or {}).get("id"), "conditions": conditions or []}
         self.runs[run_id] = entry
 
@@ -318,7 +327,21 @@ class Service:
 
         entry["task"] = asyncio.create_task(go())
         t_end = (c.t_end if c else (duration or 5.0))
-        return {"run_id": run_id, "series": c.series() if c else [], "t_end": t_end}
+        controls = [{k: v for k, v in d.items() if not k.endswith("_si")} for d in (c.controls.values() if c else [])]
+        return {"run_id": run_id, "series": c.series() if c else [], "t_end": t_end, "controls": controls,
+                "replaying": replay_inputs, "inputs_replayed": len(replay or [])}
+
+    async def run_input(self, run_id: str, value: Any, control: str, part: str | None = None) -> dict:
+        """A live input while a run plays (CONTRACT 55): {part, control, value} for a board part,
+        {control, value} for a study control."""
+        e = self._run(run_id)
+        if e["result"] is not None:
+            raise RpcError("validation", f"run {run_id} has finished")
+        try:
+            return e["run"].submit_input({"part": part, "control": control, "value": value} if part
+                                         else {"control": control, "value": value})
+        except RunError as err:
+            raise RpcError(err.kind, str(err)) from err
 
     def _run(self, run_id: str) -> dict:
         e = self.runs.get(run_id)

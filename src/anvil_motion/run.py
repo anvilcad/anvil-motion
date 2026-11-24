@@ -294,6 +294,7 @@ class CircuitsLink:
     async def step(self, dt: float, inputs: list[dict]):
         r = await self.call("sim.step", seconds=dt, pins=self.pins, **({"inputs": inputs} if inputs else {}))
         self.last = r.get("pins", {})
+        self._collect(r)
         return r
 
     # One-way coupling (nothing flows from motion into the firmware): fetch CHUNK seconds of
@@ -310,6 +311,7 @@ class CircuitsLink:
     async def advance_chunked(self, dt: float) -> None:
         if not self._buf:
             r = await self._pending
+            self._collect(r)
             self._buf = [s_.get("pins", {}) for s_ in r.get("steps", [])]
             if not self._buf:
                 raise RunError("anvil-circuits sim.step returned no sub-steps; it needs `sub` (circuits 0ca4e31+)", "runtime")
@@ -324,6 +326,25 @@ class CircuitsLink:
                 await p
             except Exception:
                 pass
+
+    def _collect(self, r: dict) -> None:
+        """Firmware outputs to relay to the app (CONTRACT 55): serial text since the last frame,
+        pin levels, LEDs and displays when circuits sends them."""
+        out = getattr(self, "_out", None)
+        if out is None:
+            out = self._out = {"serial": ""}
+        if r.get("serial"):
+            out["serial"] += r["serial"]
+        for k in ("leds", "displays", "lines"):
+            if r.get(k) is not None:
+                out[k] = r[k]
+        if r.get("pins"):
+            out["pins"] = {p: v.get("level") for p, v in r["pins"].items()}
+
+    def take_outputs(self) -> dict:
+        out = getattr(self, "_out", None) or {"serial": ""}
+        self._out = {"serial": ""}
+        return out
 
     def value(self, pin: str, attr: str) -> float:
         p = self.last.get(str(pin).lstrip("D"), {})
@@ -352,6 +373,8 @@ class RunOptions:
     t_end: float | None = None
     exchange: float | None = None  # overrides couple.exchange (exchange_convergence reruns)
     checks: bool = True  # False inside a check's own rerun
+    interactive: bool = False  # live inputs: realtime, two-way exchange, 60 Hz frames
+    replay: list | None = None  # an input timeline to re-apply at the same steps
 
 
 @dataclass
@@ -365,6 +388,41 @@ class Run:
     notify: Notify | None = None
     params: dict = field(default_factory=dict)
     faces: dict | None = None  # instance -> part-frame faces, for the seat_kept check
+    input_log: list = field(default_factory=list)
+    _pending: list = field(default_factory=list)
+    _link_two_way: bool = False
+
+    def submit_input(self, entry: dict) -> dict:
+        """A live input (CONTRACT 55): a study control applies from the next physics step, a board
+        input at the start of the next exchange. Both are recorded with the step they took effect."""
+        c = self.study
+        if "part" in entry:
+            if not self._link_two_way:
+                raise RunError("board inputs need a firmware-coupled run started with interactive: true "
+                               "(a one-way run prefetches 20 ms and would miss the 5 ms bar)", "validation")
+            self._pending.append({"kind": "board", "part": entry["part"], "control": entry["control"],
+                                  "value": entry["value"]})
+            return {"queued": True, "applies": "at the start of the next exchange"}
+        name = entry.get("control")
+        if not c or name not in c.controls:
+            raise RunError(f"no study control {name!r}; declared: {', '.join(sorted(c.controls)) if c else 'none'}",
+                           "validation")
+        decl = c.controls[name]
+        unit = decl.get("unit", "")
+        from anvil_lang import units as _U
+        try:
+            v = float(_U.quantity(f"{entry['value']} {unit}" if unit and not isinstance(entry["value"], str)
+                                  else entry["value"]).to_base_units().magnitude)
+        except Exception as e:
+            raise RunError(f"control {name}: cannot read {entry['value']!r} in {unit or 'units of 1'}: {e}", "validation") from e
+        lo, hi = decl["range_si"]
+        clamped = (lo is not None and v < lo) or (hi is not None and v > hi)
+        if lo is not None:
+            v = max(lo, v)
+        if hi is not None:
+            v = min(hi, v)
+        self._pending.append({"kind": "control", "name": name, "value_si": v, "value": entry["value"]})
+        return {"queued": True, "clamped": clamped, "applies": "from the next physics step"}
     state: str = "new"
     _pause: asyncio.Event = field(default_factory=asyncio.Event)
     _stop: bool = False
@@ -429,7 +487,7 @@ class Run:
                 raise RunError(f"couple.service {c.couple.get('service')!r}: only anvil-circuits", "validation")
             link = CircuitsLink(c.couple)
             await link.start()
-            one_way = not any(a.kind == "input" for a in c.applies)
+            one_way = not any(a.kind == "input" for a in c.applies) and not self.opts.interactive
             if one_way:
                 link.start_chunk(c.dt if not self.opts.dt else self.opts.dt)
                 notes.append(f"firmware coupling: one-way (no inputs to the firmware), {link.CHUNK * 1e3:.0f} ms chunks "
@@ -444,6 +502,13 @@ class Run:
                              ("" if n_ex > 1 else " (lockstep)"))
         y = list(c.y0) if c else []
         u = [0.0] * (len(c.inputs) if c else 0)
+        ctrl = {n: d["default_si"] for n, d in (c.controls if c else {}).items()}
+        board_due: list[dict] = []  # board inputs waiting for the next exchange
+        applied_since_frame: list[dict] = []
+        replay = sorted(self.opts.replay or [], key=lambda e: e["step"])
+        self._link_two_way = bool(link and not one_way)
+        if self.opts.interactive:
+            self.opts.frame_hz = max(self.opts.frame_hz, 60.0)
         na = len(c.alg_names) if c else 0
         ny = len(c.y_names) if c else 0
 
@@ -473,6 +538,8 @@ class Run:
                 elif inp.kind == "reactor":
                     r = reactors.get(inp.args[0])
                     u[k] = r.state()[inp.fn] if r else 0.0
+                elif inp.kind == "control":
+                    u[k] = ctrl[inp.args[0]]
 
         # Reactors start from their volume expression at t = 0.
         if c:
@@ -532,6 +599,19 @@ class Run:
                     wall0 += time.perf_counter() - pw  # paused time does not count against real time
                 tb = time.perf_counter()
                 t = d.time
+                due = list(self._pending)
+                self._pending.clear()
+                while replay and replay[0]["step"] <= step:
+                    due.append(replay.pop(0))
+                for e in due:
+                    if e["kind"] == "control":
+                        ctrl[e["name"]] = e["value_si"]
+                        rec = {"t_sim": t, "step": step, "kind": "control", "name": e["name"],
+                               "value_si": e["value_si"], "value": e.get("value")}
+                        self.input_log.append(rec)
+                        applied_since_frame.append(rec)
+                    else:
+                        board_due.append(e)
                 read_inputs()
                 d.qfrc_applied[:] = 0
                 vals = []
@@ -595,8 +675,17 @@ class Run:
                         # Two-way: every n_ex steps send the inputs as they are now and get n_ex
                         # per-step summaries back; n_ex = 1 is exactly the old 1 ms lockstep.
                         if not ex_buf:
+                            sent = pin_inputs + [{"part": e["part"], "control": e["control"], "value": e["value"]}
+                                                 for e in board_due]
+                            for e in board_due:
+                                rec = {"t_sim": d.time, "step": step + 1, "kind": "board", "part": e["part"],
+                                       "control": e["control"], "value": e["value"]}
+                                self.input_log.append(rec)
+                                applied_since_frame.append(rec)
+                            board_due = []
                             r = await link.call("sim.step", seconds=n_ex * dt, sub=dt, pins=link.pins,
-                                                **({"inputs": pin_inputs} if pin_inputs else {}))
+                                                **({"inputs": sent} if sent else {}))
+                            link._collect(r)
                             ex_buf = [s_.get("pins", {}) for s_ in r.get("steps", [])] or [r.get("pins", {})]
                         link.last = ex_buf.pop(0)
                 # monitors
@@ -647,7 +736,10 @@ class Run:
                                                        "progress": min(1.0, d.time / t_end),
                                                        "eta_s": (time.perf_counter() - wall0) * (t_end - d.time) / max(d.time, 1e-9),
                                                        "poses": poses,
+                                                       **({"inputs_applied": applied_since_frame} if applied_since_frame else {}),
+                                                       **({"firmware": link.take_outputs()} if link else {}),
                                                        "values": {s["name"]: v for s, v in zip(c.series(), vals)} if c else {}})
+                    applied_since_frame = []
                 if self.opts.realtime and not announced and step > 50 and time.perf_counter() - wall0 > 0.2:
                     rate = d.time / (time.perf_counter() - wall0)
                     if rate < 0.9 and self.notify:
@@ -781,6 +873,7 @@ class Run:
         return {"run_id": self.run_id, "status": status, "error": ({"message": str(err), "kind": err.kind} if err else None),
                 "duration_s": sim_t, "frames": len(rec_t), "dt": dt, "checks": checks, "checks_version": CHECKS_VERSION,
                 "requirements": reqs, "metrics": mets, "notes": notes, "series": series, "wall_s": wall,
+                "inputs": self.input_log,
                 "_poses": (insts, np.asarray(rec_pose, np.float32), np.asarray(rec_t, np.float32))}
 
 
