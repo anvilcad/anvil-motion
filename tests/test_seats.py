@@ -169,3 +169,18 @@ def test_headed_pin_rests_on_its_head_and_stays_in_the_bore():
             k = int(np.argmin(np.abs(ts - f["t_sim"] + 1e-3)))  # frames are sent after the step: state at t_sim
             assert abs(f["poses"]["pin"]["pos"][2] - z[min(k + 1, len(z) - 1)]) < 1e-4 or abs(f["poses"]["pin"]["pos"][2] - z[k]) < 1e-4
     assert next(c for c in res["checks"] if c["name"] == "seat_kept")["status"] == "pass"
+
+
+def test_an_unseated_part_that_falls_is_asked_about():
+    import asyncio
+    from anvil_motion.assembly import load
+    from anvil_motion.engine import normalise_faces
+    from anvil_motion.run import Run, RunOptions
+    blk = {"id": "block", "pose": {"pos": [0, 0, 0], "quat": [1, 0, 0, 0]}, "mass": 0.0822, "com": [0, 0, 0.01],
+           "inertia": [[1.4e-5, 0, 0], [0, 1.4e-5, 0], [0, 0, 2.2e-5]], "grounded": True, "faces": normalise_faces(ENGINE_BLOCK)}
+    pin = {"id": "pin", "pose": {"pos": [0.04, 0, -0.01], "quat": [1, 0, 0, 0]}, "mass": 0.0233, "com": [0, 0, 0.016],
+           "inertia": [[2e-6, 0, 0], [0, 2e-6, 0], [0, 0, 4e-7]], "faces": normalise_faces(ENGINE_PIN)}
+    asm = load({"instances": [blk, pin], "surfaces": []})
+    res = asyncio.run(Run("t", asm.built, None, asm.seats, [], RunOptions(realtime=False, t_end=0.5), faces=asm.faces).execute())
+    fp = next(c for c in res["checks"] if c["name"] == "free_parts")
+    assert fp["status"] == "warn" and "pin isn't seated in anything and fell 1.2" in fp["detail"], fp

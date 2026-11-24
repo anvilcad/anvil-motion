@@ -2438,6 +2438,9 @@
     "end": "1.2 s",
     "dt": "1 ms"
    },
+   "free": [
+    "ball"
+   ],
    "checks": [
     "units",
     "energy_balance"

@@ -637,7 +637,7 @@ class Run:
             {"name": "impact_penetration", "status": "info",
              "detail": f"peak contact depth {pen * 1e3:.3f} mm" + (f", {pen_where}" if pen_where else "") +
                        " (an impact transient of discrete contact detection at this time step)"},
-            _free_parts_check(b, self.seats, rec_pose, insts),
+            _free_parts_check(b, self.seats, rec_pose, insts, c.free if c else None),
             ({"name": "seat_kept", "status": "fail" if lost else "pass",
               "detail": ("; ".join(f"{sid} came apart by t = {tl:.3f} s" for sid, tl in lost.items())
                          if lost else f"all {len(seat_pairs)} seats still engaged (checked every 0.1 s and at the end)")}
@@ -728,21 +728,30 @@ class Run:
                 "_poses": (insts, np.asarray(rec_pose, np.float32), np.asarray(rec_t, np.float32))}
 
 
-def _free_parts_check(b: Built, seats: list[dict], rec_pose, insts: list[str]) -> dict:
-    """Unseated parts are free bodies. Say so, with how far each moved: a part the user believes
-    is mounted but that motion did not seat falls, and no other check would notice."""
-    if not b.free:
-        return {"name": "free_parts", "status": "pass", "detail": "every part is seated or grounded"}
-    moved = []
-    for i in b.free:
+def _free_parts_check(b: Built, seats: list[dict], rec_pose, insts: list[str], declared: list[str] | None = None) -> dict:
+    """Unseated parts are free bodies. A part the study declares free (a projectile) is fine; any
+    other one is asked about, with how far it moved: a part the user believes is mounted but that
+    motion did not seat falls, and no other check would notice. A warning that fired on every
+    projectile demo would train people to ignore it, hence the declaration."""
+    declared = set(declared or [])
+    undeclared = [i for i in b.free if i not in declared]
+    if not undeclared:
+        ok = sorted(declared & set(b.free))
+        return {"name": "free_parts", "status": "pass",
+                "detail": "every part is seated or grounded" + (f"; free by design: {', '.join(ok)}" if ok else "")}
+    msgs = []
+    for i in undeclared:
         k = insts.index(i)
         if len(rec_pose):
             p = np.asarray(rec_pose)[:, 7 * k:7 * k + 3]
-            moved.append(f"{i} moved {1e3 * float(np.max(np.linalg.norm(p - p[0], axis=1))):.1f} mm")
+            fall = float(p[0, 2] - p[:, 2].min())
+            moved = float(np.max(np.linalg.norm(p - p[0], axis=1)))
+            what = f"fell {fall:.3g} m" if fall > 0.5 * moved else f"moved {moved:.3g} m"
         else:
-            moved.append(i)
-    return {"name": "free_parts", "status": "warn",
-            "detail": "not seated in anything, so free bodies (contact only): " + "; ".join(moved)}
+            what = "is free"
+        msgs.append(f"{i} isn't seated in anything and {what}: was it meant to sit in something? "
+                    f"(if it is meant to fly, list it in the study's \"free\")")
+    return {"name": "free_parts", "status": "warn", "detail": "; ".join(msgs)}
 
 
 def _seat_probe(d, built: Built, faces: dict, pairs: dict, lost: dict, t: float) -> None:

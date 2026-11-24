@@ -59,6 +59,7 @@ def spec():
         ],
         "apply": [{"force": "F_band", "between": ["arm@[0.05,0.021,0]", "frame@[%g,%g,%g]" % tuple(ANCHOR)]}],
         "time": {"end": "1.0 s", "dt": "1 ms"},
+        "free": ["ball"],  # meant to fly: free_parts does not warn about it
         "checks": ["units", "energy_balance"],
         # The direction matters: a first version's band was weaker than gravity, the arm fell, and a
         # speed-only requirement passed on a FALLING ball. Ask for height gained.

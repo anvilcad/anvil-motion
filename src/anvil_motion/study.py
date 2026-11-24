@@ -145,6 +145,7 @@ class Compiled:
     warnings: list[str] = field(default_factory=list)
     metrics: list[dict] = field(default_factory=list)
     symtab: dict = field(default_factory=dict)
+    free: list[str] = field(default_factory=list)  # parts the study means to fly free (projectiles)
 
     def series(self) -> list[dict]:
         out = [{"name": n, "unit": u} for n, u in zip(self.alg_names, self.alg_units)]
@@ -274,7 +275,15 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
     # the System's fn returns extras after the algebraic values and derivatives, as motion's always did
     return Compiled(sysm.y_names, sysm.y0, sysm.y_units, sysm.alg_names, sysm.alg_units, list(sysm.inputs), sysm.fn,
                     applies, reactors, reqs, list(study.get("checks") or ["units", "energy_balance"]), t_end, dt,
-                    study.get("couple"), sysm.values, sysm.warnings, mets, sysm.symtab)
+                    study.get("couple"), sysm.values, sysm.warnings, mets, sysm.symtab, _free(study, instances))
+
+
+def _free(study: dict, instances: set[str]) -> list[str]:
+    free = list(study.get("free") or [])
+    bad = [i for i in free if i not in instances]
+    if bad:
+        raise E.StudyError(f"free: {', '.join(bad)} are not instances of the assembly", where="free")
+    return free
 
 
 def rk4(c: Compiled, t: float, y: list[float], u: list[float], h: float) -> list[float]:

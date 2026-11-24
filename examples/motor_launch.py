@@ -52,6 +52,7 @@ def spec():
         ],
         "apply": [{"torque": "tau", "on": "paddle/block"}],
         "time": {"end": "1.2 s", "dt": "1 ms"},
+        "free": ["ball"],  # meant to fly: free_parts does not warn about it
         "checks": ["units", "energy_balance"],
     }
     return {"name": "motor-launch", "revision": 1, "instances": [block, paddle, ball, floor], "surfaces": [],
