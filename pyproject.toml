@@ -1,0 +1,31 @@
+[project]
+name = "anvil-motion"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Bogdan Stamenovic", email = "bogdan.stamenovic@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "cantera>=3.2.0",
+    "mujoco>=4.0.1",
+    "numpy>=2.5.5",
+    "pint>=0.26.2",
+    "ruamel-yaml>=0.19.1",
+    "scipy>=1.18.1",
+    "sympy>=1.14.0",
+    "websockets>=17.4",
+]
+
+[project.scripts]
+anvil-motion = "anvil_motion:main"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
