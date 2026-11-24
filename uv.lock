@@ -3,10 +3,23 @@ revision = 5
 requires-python = ">=3.14"
 
 [[package]]
+name = "anvil-lang"
+version = "0.1.0"
+source = { git = "https://github.com/BogdanStamenovic/anvil-lang?rev=30bb46b#30bb46b98959e5a7b1ee127b3c5b72958b0091b5" }
+dependencies = [
+    { name = "cantera" },
+    { name = "numpy" },
+    { name = "pint" },
+    { name = "ruamel-yaml" },
+    { name = "sympy" },
+]
+
+[[package]]
 name = "anvil-motion"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anvil-lang" },
     { name = "cantera" },
     { name = "mujoco" },
     { name = "numpy" },
@@ -27,6 +40,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anvil-lang", git = "https://github.com/BogdanStamenovic/anvil-lang?rev=30bb46b" },
     { name = "cantera", specifier = ">=3.2.0" },
     { name = "mujoco", specifier = ">=4.0.1" },
     { name = "numpy", specifier = ">=2.5.5" },

@@ -1,0 +1,598 @@
+"""The run loop: MuJoCo steps, motion-study forces, firmware co-simulation, checks.
+
+Motion owns the clock (CONTRACT 51.6). Each physics step of dt:
+
+  1. read the provider inputs (seat angles, reactions, points, pins, reactor state)
+  2. evaluate the study: algebraic quantities, state derivatives, apply values
+  3. act: torques and forces through mj_applyFT, friction bounds as frictionloss,
+     inputs to the emulated parts
+  4. mj_step; advance the study's states (RK4) and reactors (Cantera)
+  5. step the coupled firmware by dt and read its pins
+  6. record; stream a frame about 30 times a second
+
+Energy balance: the change of kinetic + potential energy against the integral of
+(applied + constraint + passive) power. Ideal joints do no work, so what remains is
+the integrator's own error, which is the point of the check.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import mujoco
+import numpy as np
+
+from .model import Built, joint_sign
+from .spatial import Pose
+from .study import Compiled, eval_requirement, rk4
+
+CHECKS_VERSION = 1
+Notify = Callable[[str, dict], Awaitable[None]]
+
+
+class RunError(Exception):
+    def __init__(self, message: str, kind: str = "solver"):
+        super().__init__(message)
+        self.kind = kind
+
+
+# ------------------------------------------------------------------ seat access
+
+class SeatIO:
+    """Reads and acts on one seat, tree joint or loop closure alike."""
+
+    def __init__(self, built: Built, seat: dict):
+        m = built.model
+        self.m = m
+        self.id = seat["id"]
+        self.kind = seat["kind"]
+        jm = built.joints[self.id]
+        self.loop = jm.loop
+        self.eq = list(jm.eq)
+        self.ba = built.body_of[seat["a"]]
+        self.bb = built.body_of[seat["b"]]
+        self.radius = seat.get("radius") or 0.0
+        sign = joint_sign(built, self.id)
+        self.rot = self.trans = None  # (qpos adr, dof adr, sign)
+        for j in jm.mj_joints:
+            t = int(m.jnt_type[j])
+            slot = (int(m.jnt_qposadr[j]), int(m.jnt_dofadr[j]), sign)
+            if t == int(mujoco.mjtJoint.mjJNT_HINGE):
+                self.rot = slot
+            elif t == int(mujoco.mjtJoint.mjJNT_SLIDE):
+                self.trans = slot
+            elif t == int(mujoco.mjtJoint.mjJNT_BALL):
+                self.ball = slot
+        # The seat axis, fixed in body a.
+        fr = Pose.from_dict(seat["frame"])
+        ra = built.rest[seat["a"]]
+        self.axis_a = ra.inv().rot(fr.rot([0, 0, 1]))
+        self.origin_a = ra.inv().apply(fr.p)
+        self.dofs = [int(m.jnt_dofadr[j]) + k for j in jm.mj_joints
+                     for k in range({0: 6, 1: 3, 2: 1, 3: 1}[int(m.jnt_type[j])])]
+
+    def axis(self, d) -> np.ndarray:
+        return d.xmat[self.ba].reshape(3, 3) @ self.axis_a
+
+    def origin(self, d) -> np.ndarray:
+        return d.xpos[self.ba] + d.xmat[self.ba].reshape(3, 3) @ self.origin_a
+
+    def value(self, d, fn: str) -> float:
+        if fn in ("angle", "omega"):
+            q, v, s = self.rot
+            return s * (d.qpos[q] if fn == "angle" else d.qvel[v])
+        if fn in ("pos", "vel"):
+            q, v, s = self.trans
+            return s * (d.qpos[q] if fn == "pos" else d.qvel[v])
+        if fn == "reaction":
+            return self.reaction(d)
+        raise KeyError(fn)
+
+    def reaction(self, d) -> float:
+        """Constraint force magnitude, minus its component along a free translation."""
+        if self.loop:
+            f = np.zeros(3)
+            # Connect rows come in triples per equality; their forces are the reaction vector.
+            rows = [k for k in range(d.nefc) if d.efc_type[k] == mujoco.mjtConstraint.mjCNSTR_EQUALITY
+                    and d.efc_id[k] in self.eq]
+            for i in range(0, len(rows) - 2, 3):
+                f += d.efc_force[rows[i:i + 3]]
+            return float(np.linalg.norm(f))
+        f = d.cfrc_int[self.bb][3:].copy()
+        if self.kind in ("slider", "cylindrical"):
+            ax = self.axis(d)
+            f -= np.dot(f, ax) * ax
+        return float(np.linalg.norm(f))
+
+    def torque(self, d, tau: float) -> None:
+        t = tau * self.axis(d)
+        p = self.origin(d)
+        mujoco.mj_applyFT(self.m, d, np.zeros(3), t, p, self.bb, d.qfrc_applied)
+        mujoco.mj_applyFT(self.m, d, np.zeros(3), -t, p, self.ba, d.qfrc_applied)
+
+    def force(self, d, F: float) -> None:
+        f = F * self.axis(d)
+        p = self.origin(d)
+        mujoco.mj_applyFT(self.m, d, f, np.zeros(3), p, self.bb, d.qfrc_applied)
+        mujoco.mj_applyFT(self.m, d, -f, np.zeros(3), p, self.ba, d.qfrc_applied)
+
+    def friction(self, bound: float, dof: str) -> bool:
+        if self.loop:
+            return False
+        b = max(0.0, float(bound))
+        if self.kind == "ball":
+            for k in self.dofs:
+                self.m.dof_frictionloss[k] = b
+            return True
+        slot = self.rot if dof == "rot" else self.trans
+        if slot is None:
+            return False
+        self.m.dof_frictionloss[slot[1]] = b
+        return True
+
+
+def _point(d, built: Built, inst: str, local) -> tuple[np.ndarray, int]:
+    bid = built.body_of[inst]
+    if local is None:
+        return d.xipos[bid].copy(), bid  # centre of mass
+    return d.xpos[bid] + d.xmat[bid].reshape(3, 3) @ np.asarray(local, float), bid
+
+
+def _point_vel(m, d, bid: int, p: np.ndarray) -> np.ndarray:
+    jac = np.zeros((3, m.nv))
+    mujoco.mj_jac(m, d, jac, None, p, bid)
+    return jac @ d.qvel
+
+
+# ------------------------------------------------------------------ reactors
+
+class ReactorBlock:
+    """A Cantera ideal-gas reactor whose volume follows the mechanism (operator split:
+    adiabatic volume work and heat loss, then kinetics at constant volume)."""
+
+    def __init__(self, spec: dict, params: dict):
+        import ruamel.yaml  # noqa: F401  must precede cantera on CPython 3.14 (anvil-lang chem.py)
+        import cantera as ct
+        from anvil_lang import chem
+        self.ct = ct
+        self.id = spec["id"]
+        init = spec.get("initial", {})
+        mix = chem.mixture_from({"name": self.id, "mechanism": spec.get("mechanism", "gri30.yaml"),
+                                 "composition": init.get("composition", init.get("X", "")), "basis": init.get("basis", "mole"),
+                                 "T": init.get("T", "293.15 K"), "p": init.get("p", "1 atm")}, params)
+        self.gas = mix.solution()
+        self.r = None
+        self.net = None
+        self.cite = {"mechanism": mix.mechanism, "meta": mix.meta}
+
+    def start(self, V0: float):
+        if V0 <= 0:
+            raise RunError(f"reactor {self.id}: initial volume {V0} m^3 is not positive", "validation")
+        self.r = self.ct.IdealGasReactor(self.gas, volume=V0, clone=False)
+        self.net = self.ct.ReactorNet([self.r])
+        self.t = 0.0
+
+    def state(self) -> dict:
+        return {"p": self.r.thermo.P, "T": self.r.thermo.T, "V": self.r.volume}
+
+    def step(self, V_new: float, Q_loss: float, dt: float):
+        g = self.r.thermo
+        mass = self.r.mass
+        V_old = self.r.volume
+        if V_new <= 0:
+            raise RunError(f"reactor {self.id}: volume went to {V_new} m^3", "solver")
+        u = g.int_energy_mass - (g.P * (V_new - V_old) + Q_loss * dt) / mass
+        g.UV = u, V_new / mass
+        self.r.volume = V_new
+        self.r.syncState()
+        self.net.reinitialize()
+        self.t += dt
+        self.net.advance(self.t)
+
+
+# ------------------------------------------------------------------ circuits link
+
+class CircuitsLink:
+    """Lockstep co-simulation with circuitsd (CONTRACT 51.6)."""
+
+    def __init__(self, cfg: dict, url: str = "ws://127.0.0.1:7880"):
+        self.cfg = cfg
+        self.url = cfg.get("url", url)
+        self.pins = [str(p).lstrip("D") for p in cfg.get("pins", [])]
+        self.ws = None
+        self._id = 0
+        self.last: dict[str, dict] = {}
+
+    async def call(self, method: str, **params):
+        self._id += 1
+        await self.ws.send(json.dumps({"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}))
+        while True:
+            msg = json.loads(await self.ws.recv())
+            if msg.get("id") == self._id:
+                if "error" in msg:
+                    e = msg["error"]
+                    raise RunError(f"anvil-circuits {method}: {e.get('message')}", (e.get("data") or {}).get("kind", "runtime"))
+                return msg.get("result")
+
+    async def start(self):
+        from websockets.asyncio.client import connect
+        try:
+            self.ws = await connect(self.url, max_size=64 * 2 ** 20)
+        except OSError as e:
+            raise RunError(f"anvil-circuits is not reachable at {self.url}: {e}", "runtime") from e
+        await self.call("circuits.hello", client="anvil-motion")
+        if self.cfg.get("project"):
+            await self.call("project.open", path=self.cfg["project"])
+        args = {"paused": True}
+        if self.cfg.get("firmware"):
+            args["firmware_name"] = self.cfg["firmware"]
+        if self.cfg.get("wiring"):
+            args["wiring"] = self.cfg["wiring"]
+        await self.call("sim.start", **args)
+
+    async def step(self, dt: float, inputs: list[dict]):
+        r = await self.call("sim.step", seconds=dt, pins=self.pins, **({"inputs": inputs} if inputs else {}))
+        self.last = r.get("pins", {})
+        return r
+
+    def value(self, pin: str, attr: str) -> float:
+        p = self.last.get(str(pin).lstrip("D"), {})
+        if attr == "pulse":
+            v = p.get("last_pulse_us")
+            return 0.0 if v is None else float(v) * 1e-6
+        return float(p.get(attr) or 0.0)
+
+    async def stop(self):
+        if self.ws is not None:
+            try:
+                await self.call("sim.stop")
+            except Exception:
+                pass
+            await self.ws.close()
+
+
+# ------------------------------------------------------------------ the run
+
+@dataclass
+class RunOptions:
+    realtime: bool = True
+    frame_hz: float = 30.0
+    record_every: int = 1  # physics steps per recorded sample
+    dt: float | None = None  # overrides the study's (time_convergence reruns)
+    t_end: float | None = None
+
+
+@dataclass
+class Run:
+    run_id: str
+    built: Built
+    study: Compiled | None
+    seats: list[dict]
+    surfaces: list[dict]
+    opts: RunOptions
+    notify: Notify | None = None
+    params: dict = field(default_factory=dict)
+    state: str = "new"
+    _pause: asyncio.Event = field(default_factory=asyncio.Event)
+    _stop: bool = False
+
+    def __post_init__(self):
+        self._pause.set()
+
+    def pause(self):
+        self._pause.clear()
+        self.state = "paused"
+
+    def resume(self):
+        self._pause.set()
+        self.state = "running"
+
+    def stop(self):
+        self._stop = True
+        self._pause.set()
+
+    async def execute(self) -> dict:
+        b = self.built
+        m = b.model
+        c = self.study
+        dt = self.opts.dt or (c.dt if c else 1e-3)
+        t_end = self.opts.t_end or (c.t_end if c else 5.0)
+        m.opt.timestep = dt
+        m.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_ENERGY
+        d = mujoco.MjData(m)
+        mujoco.mj_forward(m, d)
+        sio = {s["id"]: SeatIO(b, s) for s in self.seats}
+        notes: list[str] = list(c.warnings) if c else []
+
+        # Default friction (Bogdan: "friction applies like normal"): Coulomb at every seat a
+        # study does not brake itself, mu from the seat's surface conditions.
+        own = {(a.on, (a.to or {}).get("dof")) for a in (c.applies if c else []) if a.kind == "friction"}
+        default_fr = []
+        for s in self.seats:
+            mu, src = _seat_mu(s, self.surfaces)
+            dofs = {"hinge": ["rot"], "cylindrical": ["rot", "trans"], "slider": ["trans"], "ball": ["rot"]}.get(s["kind"], [])
+            for dof in dofs:
+                if (s["id"], dof) in own:
+                    continue
+                if mu is None:
+                    notes.append(f"seat {s['id']}: no surface or material friction data; frictionless")
+                    continue
+                if sio[s["id"]].loop:
+                    notes.append(f"seat {s['id']}: closes a loop; default friction is not applied there yet")
+                    continue
+                r = s.get("radius") or 0.0
+                default_fr.append((sio[s["id"]], dof, mu * (r if dof == "rot" else 1.0)))
+                notes.append(f"seat {s['id']} ({dof}): Coulomb friction mu = {mu} ({src}), torque/force = mu"
+                             f"{'*r' if dof == 'rot' else ''}*reaction")
+        need_rne = bool(default_fr) or any(i.fn == "reaction" for i in (c.inputs if c else []))
+
+        reactors: dict[str, ReactorBlock] = {}
+        link: CircuitsLink | None = None
+        if c and c.couple:
+            if c.couple.get("service", "anvil-circuits") != "anvil-circuits":
+                raise RunError(f"couple.service {c.couple.get('service')!r}: only anvil-circuits", "validation")
+            link = CircuitsLink(c.couple)
+            await link.start()
+        y = list(c.y0) if c else []
+        u = [0.0] * (len(c.inputs) if c else 0)
+        na = len(c.alg_names) if c else 0
+        ny = len(c.y_names) if c else 0
+
+        def read_inputs():
+            if need_rne:
+                mujoco.mj_rnePostConstraint(m, d)
+            for k, inp in enumerate(c.inputs if c else []):
+                if inp.kind == "seat":
+                    u[k] = sio[inp.args[0]].value(d, inp.fn)
+                elif inp.kind == "point":
+                    inst, loc = inp.args
+                    p, bid = _point(d, b, inst, loc)
+                    ax = "xyz".index(inp.fn[-1])
+                    u[k] = p[ax] if inp.fn.startswith("pos") else _point_vel(m, d, bid, p)[ax]
+                elif inp.kind == "pair":
+                    (ia, la), (ib, lb) = inp.args
+                    pa, ba = _point(d, b, ia, la)
+                    pb, bb = _point(d, b, ib, lb)
+                    L = float(np.linalg.norm(pb - pa))
+                    if inp.fn == "length":
+                        u[k] = L
+                    else:
+                        rel = _point_vel(m, d, bb, pb) - _point_vel(m, d, ba, pa)
+                        u[k] = float(np.dot(rel, (pb - pa) / L)) if L > 0 else 0.0
+                elif inp.kind == "pin":
+                    u[k] = link.value(inp.args[0], inp.fn) if link else 0.0
+                elif inp.kind == "reactor":
+                    r = reactors.get(inp.args[0])
+                    u[k] = r.state()[inp.fn] if r else 0.0
+
+        # Reactors start from their volume expression at t = 0.
+        if c:
+            for spec in c.reactors:
+                reactors[spec["id"]] = ReactorBlock(spec, self.params)
+            if reactors:
+                read_inputs()
+                outs = c.fn(0.0, y, u)
+                for a in c.applies:
+                    if a.kind == "reactor_volume":
+                        reactors[a.on].start(float(outs[na + ny + a.out]))
+                        notes.append(f"reactor {a.on}: Cantera {reactors[a.on].cite['mechanism']}")
+
+        names = (c.alg_names + c.y_names + [i.name for i in c.inputs] +
+                 [f"__apply{a.out}" for a in c.applies if a.kind in ("torque", "force", "force_between")]) if c else []
+        rec_t: list[float] = []
+        rec_v: list[list[float]] = []
+        rec_pose: list[np.ndarray] = []
+        insts = list(b.body_of)
+        bids = [b.body_of[i] for i in insts]
+        E0 = None
+        e_lo, e_hi, ke_hi = math.inf, -math.inf, 0.0
+        W_app = W_con = W_pas = 0.0
+        loop_gap = 0.0
+        pen = 0.0
+        at_limit_steps: dict[str, int] = {}
+        limited = [j for j in range(m.njnt) if m.jnt_limited[j]]
+        seat_of_j = {j: sid for sid, jm in b.joints.items() for j in jm.mj_joints}
+        frame_no = 0
+        last_frame_wall = 0.0
+        last_poses = None
+        wall0 = time.perf_counter()
+        busy = 0.0
+        nsteps = int(round(t_end / dt))
+        self.state = "running"
+        status = "ok"
+        err = None
+        try:
+            for step in range(nsteps):
+                if self._stop:
+                    status = "stopped"
+                    break
+                if not self._pause.is_set():
+                    pw = time.perf_counter()
+                    await self._pause.wait()
+                    wall0 += time.perf_counter() - pw  # paused time does not count against real time
+                tb = time.perf_counter()
+                t = d.time
+                read_inputs()
+                d.qfrc_applied[:] = 0
+                vals = []
+                pin_inputs = []
+                if c:
+                    outs = c.fn(t, y, u)
+                    for a in c.applies:
+                        v = float(outs[na + ny + a.out])
+                        if not math.isfinite(v):
+                            raise RunError(f"{a.label} became {v} at t = {t:.4f} s", "solver")
+                        if a.kind == "torque":
+                            sio[a.on].torque(d, v)
+                        elif a.kind == "force":
+                            sio[a.on].force(d, v)
+                        elif a.kind == "force_between":
+                            (ia, la), (ib, lb) = a.between
+                            pa, ba_ = _point(d, b, ia, la)
+                            pb, bb_ = _point(d, b, ib, lb)
+                            L = np.linalg.norm(pb - pa)
+                            if L > 1e-9:
+                                n_ = (pb - pa) / L
+                                mujoco.mj_applyFT(m, d, v * n_, np.zeros(3), pa, ba_, d.qfrc_applied)
+                                mujoco.mj_applyFT(m, d, -v * n_, np.zeros(3), pb, bb_, d.qfrc_applied)
+                        elif a.kind == "friction":
+                            if not sio[a.on].friction(v, (a.to or {}).get("dof", "rot")) and step == 0:
+                                notes.append(f"{a.label}: seat {a.on} closes a loop; friction is not applied there yet")
+                        elif a.kind == "input":
+                            pin_inputs.append({**a.to, "value": v})
+                    vals = list(outs[:na]) + list(y) + list(u) + [float(outs[na + ny + a.out]) for a in c.applies
+                                                                   if a.kind in ("torque", "force", "force_between")]
+                for sx, dof, k in default_fr:
+                    sx.friction(k * sx.reaction(d), dof)
+                # energy bookkeeping uses the velocities at the start of the step
+                if E0 is None:
+                    mujoco.mj_energyPos(m, d)
+                    mujoco.mj_energyVel(m, d)
+                    E0 = float(d.energy[0] + d.energy[1])
+                v_old = d.qvel.copy()
+                mujoco.mj_step(m, d)
+                v_mid = 0.5 * (v_old + d.qvel)  # trapezoid over the step
+                if step % 10 == 0:  # the energy exchanged sets the check's scale
+                    mujoco.mj_energyPos(m, d)
+                    mujoco.mj_energyVel(m, d)
+                    e_lo = min(e_lo, float(d.energy[0])); e_hi = max(e_hi, float(d.energy[0]))
+                    ke_hi = max(ke_hi, float(d.energy[1]))
+                W_app += float(d.qfrc_applied @ v_mid) * dt
+                W_con += float(d.qfrc_constraint @ v_mid) * dt
+                W_pas += float(d.qfrc_passive @ v_mid) * dt
+                if c and ny:
+                    y = rk4(c, t, y, u, dt)
+                if reactors:
+                    outs2 = c.fn(t, y, u)
+                    vols = {a.on: float(outs2[na + ny + a.out]) for a in c.applies if a.kind == "reactor_volume"}
+                    heat = {a.on: float(outs2[na + ny + a.out]) for a in c.applies if a.kind == "reactor_heat_loss"}
+                    for rid, r in reactors.items():
+                        r.step(vols[rid], heat.get(rid, 0.0), dt)
+                if link:
+                    await link.step(dt, pin_inputs)
+                # monitors
+                for k in range(d.nefc):
+                    ty = d.efc_type[k]
+                    if ty == mujoco.mjtConstraint.mjCNSTR_EQUALITY:
+                        loop_gap = max(loop_gap, abs(float(d.efc_pos[k])))
+                for k in range(d.ncon):
+                    pen = max(pen, -float(d.contact[k].dist))
+                for j in limited:
+                    q = d.qpos[m.jnt_qposadr[j]]
+                    lo, hi = m.jnt_range[j]
+                    if q <= lo + 1e-4 or q >= hi - 1e-4:
+                        sid = seat_of_j.get(j)
+                        at_limit_steps[sid] = at_limit_steps.get(sid, 0) + 1
+                if step % self.opts.record_every == 0:
+                    rec_t.append(t)
+                    rec_v.append(vals)
+                    rec_pose.append(np.concatenate([np.concatenate([d.xpos[i], d.xquat[i]]) for i in bids]))
+                busy += time.perf_counter() - tb
+                # frames and pacing
+                now = time.perf_counter()
+                if self.notify and (now - last_frame_wall >= 1 / self.opts.frame_hz or step == nsteps - 1):
+                    last_frame_wall = now
+                    frame_no += 1
+                    poses = {}
+                    for i, bid in zip(insts, bids):
+                        cur = np.concatenate([d.xpos[bid], d.xquat[bid]])
+                        if last_poses is None or np.max(np.abs(cur - last_poses[i])) > 1e-7:
+                            poses[i] = {"pos": cur[:3].tolist(), "quat": cur[3:].tolist()}
+                    last_poses = {i: np.concatenate([d.xpos[bid], d.xquat[bid]]) for i, bid in zip(insts, bids)}
+                    await self.notify("motion.frame", {"run_id": self.run_id, "frame": frame_no, "t_sim": d.time,
+                                                       "poses": poses,
+                                                       "values": {s["name"]: v for s, v in zip(c.series(), vals)} if c else {}})
+                if self.opts.realtime:
+                    ahead = d.time - (time.perf_counter() - wall0)
+                    if ahead > 0.005:
+                        await asyncio.sleep(ahead)
+                elif step % 200 == 0:
+                    await asyncio.sleep(0)  # let the server breathe on long batch runs
+        except RunError as e:
+            status, err = "error", e
+        finally:
+            if link:
+                await link.stop()
+        wall = time.perf_counter() - wall0
+        mujoco.mj_forward(m, d)  # positions after the last step, not before it
+        mujoco.mj_energyPos(m, d)
+        mujoco.mj_energyVel(m, d)
+        E1 = float(d.energy[0] + d.energy[1])
+        dE = E1 - (E0 if E0 is not None else E1)  # E0 = 0.0 is a valid energy
+        scale = max(abs(dE), abs(W_app), abs(W_con), abs(W_pas), ke_hi, (e_hi - e_lo) if e_hi > e_lo else 0.0, 1e-12)
+        resid = dE - (W_app + W_con + W_pas)
+        sim_t = d.time
+        rtf_busy = sim_t / busy if busy > 0 else float("inf")
+        checks = [
+            {"name": "energy_balance", "status": "pass" if abs(resid) <= 0.01 * scale else "fail",
+             "detail": f"dE {dE:.6g} J vs work {W_app + W_con + W_pas:.6g} J (applied {W_app:.6g}, constraints and "
+                       f"friction {W_con:.6g}, passive {W_pas:.6g}); residual {100 * abs(resid) / scale:.3f} % of the largest energy term"},
+            {"name": "loop_gap", "status": "pass" if loop_gap <= 1e-4 else "fail",
+             "detail": f"largest closure gap {loop_gap * 1e3:.4f} mm (limit 0.1 mm)"},
+            {"name": "penetration", "status": "pass" if pen <= 5e-4 else "fail",
+             "detail": f"deepest contact {pen * 1e3:.4f} mm (limit 0.5 mm)"},
+            {"name": "seat_limits", "status": "info",
+             "detail": "; ".join(f"{sid} at its end stop for {n * dt:.3f} s" for sid, n in at_limit_steps.items()) or "no end stops reached"},
+            {"name": "realtime", "status": "pass" if rtf_busy >= 1 else "fail",
+             "detail": f"computed at {rtf_busy:.2f}x real time ({1e6 * busy / max(1, len(rec_t) * self.opts.record_every):.0f} us per step)"},
+        ]
+        series = {}
+        arr = np.asarray(rec_v, float) if rec_v and rec_v[0] else np.zeros((len(rec_t), 0))
+        if c:
+            meta = c.series()
+            for k, s in enumerate(meta):
+                series[s["name"]] = {"unit": s["unit"], "t": rec_t, "v": arr[:, k].tolist() if arr.size else []}
+        reqs = []
+        if c and c.requirements and arr.size:
+            arrays = {n: arr[:, k] for k, n in enumerate(names)}
+            arrays.update(c.values)
+            from anvil_lang.expr import StudyError
+            for r in c.requirements:
+                try:
+                    ok, detail = eval_requirement(r["expr"], arrays)
+                    reqs.append({"name": r["name"], "expr": r["text"], "status": "pass" if ok else "fail", "detail": detail})
+                except StudyError as e:
+                    reqs.append({"name": r["name"], "expr": r["text"], "status": "error", "detail": str(e)})
+        if status == "ok" and any(ch["status"] == "fail" for ch in checks if ch["name"] not in ("realtime",)):
+            status = "failed_checks"
+        return {"run_id": self.run_id, "status": status, "error": ({"message": str(err), "kind": err.kind} if err else None),
+                "duration_s": sim_t, "frames": len(rec_t), "dt": dt, "checks": checks, "checks_version": CHECKS_VERSION,
+                "requirements": reqs, "notes": notes, "series": series, "wall_s": wall,
+                "_poses": (insts, np.asarray(rec_pose, np.float32), np.asarray(rec_t, np.float32))}
+
+
+def _seat_mu(seat: dict, surfaces: list[dict]) -> tuple[float | None, str]:
+    refs = {(f["instance"], f["face"]) for f in seat.get("faces", [])}
+    best = None
+    for s in surfaces:
+        if (s.get("instance"), s.get("face")) in refs and s.get("mu_kinetic") is not None:
+            mu = float(s["mu_kinetic"])
+            if best is None or mu > best[0]:
+                best = (mu, s.get("source") or s.get("record") or s.get("condition", "surface"))
+    # A greased face on one side lubricates the pair: the lowest condition wins.
+    lub = [float(s["mu_kinetic"]) for s in surfaces if (s.get("instance"), s.get("face")) in refs
+           and s.get("condition") in ("greased", "oiled") and s.get("mu_kinetic") is not None]
+    if lub:
+        return min(lub), "lubricated surface record"
+    return (best[0], best[1]) if best else (None, "")
+
+
+def write_run(dirpath: Path, result: dict) -> None:
+    """series.json and poses.bin: [header length u32][JSON header][float32 t, pos3, quat4 per instance]."""
+    dirpath.mkdir(parents=True, exist_ok=True)
+    insts, poses, ts = result["_poses"]
+    body = {k: v for k, v in result.items() if not k.startswith("_")}
+    (dirpath / "series.json").write_text(json.dumps(body))
+    hdr = json.dumps({"instances": insts, "frames": int(len(ts)), "layout": "t, then pos[3] quat[4] per instance",
+                      "dtype": "float32-le"}).encode()
+    with open(dirpath / "poses.bin", "wb") as f:
+        f.write(len(hdr).to_bytes(4, "little"))
+        f.write(hdr)
+        if len(ts):
+            f.write(np.column_stack([ts, poses]).astype("<f4").tobytes())

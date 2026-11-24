@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "anvil-lang",
     "cantera>=3.2.0",
     "mujoco>=4.0.1",
     "numpy>=2.5.5",
@@ -32,3 +33,6 @@ dev = [
     "pytest>=9.2.0",
     "trimesh>=5.2.2",
 ]
+
+[tool.uv.sources]
+anvil-lang = { git = "https://github.com/BogdanStamenovic/anvil-lang", rev = "30bb46b" }
