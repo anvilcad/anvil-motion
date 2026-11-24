@@ -57,6 +57,9 @@ async def setup():
         have = {p["id"] for p in (cur.get("parts") or [])}
         if "uno" not in have:
             await call("wiring.op", op="part.add", part={"id": "uno", "type": "wokwi-arduino-uno"})
+        if "pot" not in have:  # two-way variant: arm0's angle fed back on A0
+            await call("wiring.op", op="part.add", part={"id": "pot", "type": "wokwi-potentiometer"})
+            await call("wiring.op", op="wire.add", **{"from": "pot:SIG", "to": "uno:A0"})
         for k, pin in enumerate(PINS):
             if f"sv{k}" not in have:
                 await call("wiring.op", op="part.add", part={"id": f"sv{k}", "type": "wokwi-servo"})
@@ -99,10 +102,21 @@ async def main(seconds):
     asm = load(spec)
     print("instances", len(asm.built.body_of), "seats", len(asm.seats))
     c = compile_study(spec["studies"][0], asm.seat_map, asm.instance_ids)
-    for label, couple in (("physics + 10 servo studies, no firmware", None), ("with firmware, 1 ms lockstep", c.couple)):
-        c.couple = couple
+    import dataclasses
+    from anvil_motion.study import ApplyEntry
+    two_way = compile_study({**spec["studies"][0], "quantities": spec["studies"][0]["quantities"] + [{"name": "potv", "kind": "scalar", "unit": "1"}],
+                             "equations": spec["studies"][0]["equations"] + [{"id": "pot", "kind": "algebraic", "expr": "potv = 0.5 + angle(arm0/block0) / (2*pi)"}],
+                             "apply": spec["studies"][0]["apply"] + [{"input": "potv", "to": {"part": "pot", "control": "value"}}]},
+                            asm.seat_map, asm.instance_ids)
+    for label, cc in (("physics + 10 servo studies, no firmware", dataclasses.replace(c, couple=None)),
+                      ("with firmware, one-way (chunked, pipelined)", c),
+                      ("with firmware, two-way (a pot fed back, 1 ms lockstep)", two_way)):
+        c_run = cc
         t0 = time.perf_counter()
-        res = await Run("bench", asm.built, c, asm.seats, [], RunOptions(realtime=False, t_end=seconds)).execute()
+        res = await Run("bench", asm.built, c_run, asm.seats, [], RunOptions(realtime=False, t_end=seconds)).execute()
+        if res["status"] == "error":
+            print(label, "ERROR", res["error"])
+            continue
         wall = time.perf_counter() - t0
         rt = next(x for x in res["checks"] if x["name"] == "realtime")
         eb = next(x for x in res["checks"] if x["name"] == "energy_balance")

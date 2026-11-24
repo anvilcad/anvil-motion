@@ -241,6 +241,35 @@ class CircuitsLink:
         self.last = r.get("pins", {})
         return r
 
+    # One-way coupling (nothing flows from motion into the firmware): fetch CHUNK seconds of
+    # per-step pin summaries per call (circuits' sim.step `sub`), and request the next chunk
+    # before consuming this one, so the emulator runs while motion steps. Step k still sees
+    # exactly the summary of the sub-interval before it, as in 1 ms lockstep: bit-identical.
+    CHUNK = 0.02
+
+    def start_chunk(self, dt: float) -> None:
+        n = max(1, int(round(self.CHUNK / dt)))
+        self._pending = asyncio.create_task(self.call("sim.step", seconds=n * dt, sub=dt, pins=self.pins))
+        self._buf = getattr(self, "_buf", [])
+
+    async def advance_chunked(self, dt: float) -> None:
+        if not self._buf:
+            r = await self._pending
+            self._buf = [s_.get("pins", {}) for s_ in r.get("steps", [])]
+            if not self._buf:
+                raise RunError("anvil-circuits sim.step returned no sub-steps; it needs `sub` (circuits 0ca4e31+)", "runtime")
+            self.start_chunk(dt)
+            await asyncio.sleep(0)  # let the request go out now, so emulation overlaps our physics
+        self.last = self._buf.pop(0)
+
+    async def drain(self) -> None:
+        p = getattr(self, "_pending", None)
+        if p is not None and not p.done():
+            try:
+                await p
+            except Exception:
+                pass
+
     def value(self, pin: str, attr: str) -> float:
         p = self.last.get(str(pin).lstrip("D"), {})
         if attr == "pulse":
@@ -334,11 +363,19 @@ class Run:
 
         reactors: dict[str, ReactorBlock] = {}
         link: CircuitsLink | None = None
+        one_way = False
         if c and c.couple:
             if c.couple.get("service", "anvil-circuits") != "anvil-circuits":
                 raise RunError(f"couple.service {c.couple.get('service')!r}: only anvil-circuits", "validation")
             link = CircuitsLink(c.couple)
             await link.start()
+            one_way = not any(a.kind == "input" for a in c.applies)
+            if one_way:
+                link.start_chunk(c.dt if not self.opts.dt else self.opts.dt)
+                notes.append(f"firmware coupling: one-way (no inputs to the firmware), {link.CHUNK * 1e3:.0f} ms chunks "
+                             "of 1-step pin summaries, pipelined; identical to lockstep")
+            else:
+                notes.append("firmware coupling: two-way, lockstep every step")
         y = list(c.y0) if c else []
         u = [0.0] * (len(c.inputs) if c else 0)
         na = len(c.alg_names) if c else 0
@@ -479,7 +516,10 @@ class Run:
                     for rid, r in reactors.items():
                         r.step(vols[rid], heat.get(rid, 0.0), dt)
                 if link:
-                    await link.step(dt, pin_inputs)
+                    if one_way:
+                        await link.advance_chunked(dt)
+                    else:
+                        await link.step(dt, pin_inputs)
                 # monitors
                 for k in range(d.nefc):
                     ty = d.efc_type[k]
@@ -535,6 +575,7 @@ class Run:
             status, err = "error", e
         finally:
             if link:
+                await link.drain()
                 await link.stop()
         wall = time.perf_counter() - wall0
         mujoco.mj_forward(m, d)  # positions after the last step, not before it
