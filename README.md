@@ -107,9 +107,14 @@ anvil-motion run examples/servo-arm.json --study hold # one run: checks and requ
   switches) are held for `couple.exchange` (default 5 ms). 1 ms lockstep is
   exact but runs at 0.88x on 20 parts. `exchange_convergence` says in numbers
   when the hold matters: 2.3 % in a bang-bang loop.
-- **Chemistry is slow.** The gas piston needs 0.05 ms steps to converge (1 ms
-  overstates the kick 3.6x, because the charge burns at frozen volume) and runs
-  at 0.05x real time: about 0.9 ms of Cantera per step.
+- **Chemistry does not play live.** The gas piston needs 0.05 ms steps to
+  converge (1 ms overstates the kick 3.6x, because the charge burns at frozen
+  volume). A reacting step costs about 1 ms, because the piston's changing
+  velocity restarts CVODES every step, so a burn computes at 0.03x. Gas at
+  equilibrium (inert or burned out) takes the exact isentrope instead and costs
+  microseconds. Play computes ahead (`motion.mode computing`, with progress)
+  and plays back at true speed or in slow motion (`run.play`). First frame:
+  886 ms, most of it loading the Cantera mechanism.
 - **Loops closed by slider, cylindrical or planar seats are not supported.**
   Default friction is not applied at a seat that closes a loop; the run says so.
 - **Study symbols are scalars.** `pos(instance)` as a vector, and a point force
