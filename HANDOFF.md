@@ -31,9 +31,10 @@ section 51 (51.10 = as built).
 
 ## Open, in priority order
 
-1. **CoACD for concave unseated parts**: measured in AB.md, not wired in yet.
-   It has to run in the background on part change and be cached, because
-   decomposition takes 1.4-27 s.
+1. **Collision for unseated parts**: done (collision.py). Concave parts decompose
+   in the background and are cached in $ANVIL_MOTION_HOME/coacd. Unmeasured: a
+   part with many concave features (decomposition time and piece count on a real
+   bracket).
 2. **Bogdan's laptop** is untested for every speed number. The manager will ask
    him once M1 is accepted.
 3. **Chemistry plays back, not live** (0.03x). Adaptive physics dt, with a
