@@ -260,6 +260,8 @@ class CircuitsLink:
         self.cfg = cfg
         self.url = cfg.get("url", url)
         self.pins = [str(p).lstrip("D") for p in cfg.get("pins", [])]
+        # circuits keys pins by bare number; report them the way the study named them ("D9")
+        self.pin_names = {str(p).lstrip("D"): str(p) for p in cfg.get("pins", [])}
         self.ws = None
         self._id = 0
         self.last: dict[str, dict] = {}
@@ -350,7 +352,8 @@ class CircuitsLink:
         if r.get("vars"):
             out["vars"] = r["vars"]
         if r.get("pins"):
-            out["pins"] = {p: v.get("level") for p, v in r["pins"].items()}
+            out["pins"] = {self.pin_names.get(p, p if not p.isdigit() else f"D{p}"): v.get("level")
+                           for p, v in r["pins"].items()}
 
     def take_outputs(self) -> dict:
         out = getattr(self, "_out", None) or {"serial": ""}
