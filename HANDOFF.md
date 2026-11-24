@@ -24,29 +24,26 @@ section 51 (51.10 = as built).
 
 | | State |
 |---|---|
-| M1: assembly data, joints from geometry, drag | Motion side done: seats from faces, snap (place.preview), drag. The engine side is live (anvil-f8 2facf67). **Not yet seen end to end in the app**; anvil-19 is wiring it against the live engine. |
-| M2: play; pendulum within 1 %, four-bar within 0.5° | Done: +0.046 %, 0.017° (tests/test_model.py). |
-| M3: servo driven by firmware; stall flagged with numbers | Done: demo 1 settles within 0.0008° of the firmware's target; a stall fails a requirement with its numbers (tests/test_run.py). |
-| M4: conditions, sweeps, Ask builds assemblies | **Not started.** Sweeps need their own CR. Ask (anvil-ba) has not been told how to write motion studies yet; section 51.4 is what it needs. |
+| M1: assembly data, joints from geometry, drag | **Done end to end**: anvil-19 confirmed it through the UI (drag the pin in, snap, Play; the pin rests on its head). tests/test_engine_path.py runs the same path against a real engine (scripts/test-engine.sh pins it). |
+| M2: play; pendulum within 1 %, four-bar within 0.5° | Done: +0.046 %, 0.017°. |
+| M3: servo driven by firmware; stall flagged with numbers | Done: demo 1 settles within 0.0008°; a stall fails its requirement with numbers. |
+| M4: conditions, sweeps, Ask builds assemblies | Conditions and sweeps are live (CONTRACT 54; the SG90 boundary is 166.4 g against 165.9 g by hand). Ask: anvil-ba has the guide (docs/AUTHORING.md), three graded cases (docs/EVAL_CASES.md, bench/ground_truth.py) and MCP tools. Its prompt and eval are anvil-ba's. |
 
 ## Open, in priority order
 
-1. **The app end to end** (anvil-19): load from the engine, snap, drag, Play with
-   a study, a remedy offered on a failed check. Watch the first real use; the
-   seat recognition tolerances (0.5 mm fit, 5 mm / 10° capture) were set from
-   synthetic cases and from one real engine part.
-2. **Bogdan's laptop is untested** for every speed number.
-3. **anvil-lang step 2** (anvil-f8): when the compiled System lands, delete the
-   interim compiler in study.py (`compile_study` keeps its signature).
-4. **CoACD for concave unseated parts**: measured in AB.md, not wired in. It has
-   to run in the background on part change and be cached, because decomposition
-   takes 1.4-27 s.
-5. **Surface records** (dry/greased/oiled with cited mu): anvil-f8 is
-   researching them. Until then the picker shows `verified: false` placeholders
-   and seats without data run frictionless, saying so.
-6. **Vector symbols and point forces** (`pos(i)` as a vector,
+1. **CoACD for concave unseated parts**: measured in AB.md, not wired in yet.
+   It has to run in the background on part change and be cached, because
+   decomposition takes 1.4-27 s.
+2. **Bogdan's laptop** is untested for every speed number. The manager will ask
+   him once M1 is accepted.
+3. **Chemistry plays back, not live** (0.03x). Adaptive physics dt, with a
+   rollback of the Cantera state around ignition, is the remaining idea. It is
+   not built.
+4. **Vector symbols and point forces** (`pos(i)` as a vector,
    `{"force": vec, "at": ...}`).
-7. **The SG90 record** is verified against Rapid Online's sheet (read). TowerPro's own PDF mirror did not answer; retry it.
+5. **The SG90 record** is verified against Rapid Online's sheet (read). TowerPro's
+   own PDF mirror did not answer; retry it.
+6. **anvil-lang 2b** is the engine's. Motion is already on 756b03a.
 
 ## Things that bit, so they don't again
 
@@ -68,3 +65,11 @@ section 51 (51.10 = as built).
 - A stale ownbox catalog installs with no setup steps; run `ownbox sync` first.
 - A potentiometer needs VCC and GND wired, or the firmware reads nothing. A
   suspicious 0.000 % came from exactly that.
+- **Test the path production uses.** "Fixed" was announced twice for the
+  falling pin. The first fix was real but on another path: motion never
+  re-read the engine after load. Only the real-engine test showed it.
+- **Check direction, not just magnitude.** A "throws faster than 2 m/s"
+  requirement passed on a falling ball (demo 3's first band was too weak).
+- A Cantera Wall with a changing velocity restarts CVODES every step
+  (~1 ms); a constant one costs 13 us.
+- Chain the tests and the commit with `&&`, never `;`.
