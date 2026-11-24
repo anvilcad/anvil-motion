@@ -401,6 +401,7 @@ class RunOptions:
     t_end: float | None = None
     exchange: float | None = None  # overrides couple.exchange (exchange_convergence reruns)
     checks: bool = True  # False inside a check's own rerun
+    convergence: bool = True  # False: skip time/exchange_convergence (an "inherited" sweep point)
     interactive: bool = False  # live inputs: realtime, two-way exchange, 60 Hz frames
     replay: list | None = None  # an input timeline to re-apply at the same steps
 
@@ -904,7 +905,7 @@ class Run:
             for k, s in enumerate(meta):
                 series[s["name"]] = {"unit": s["unit"], "t": rec_t, "v": arr[:, k].tolist() if arr.size else []}
         # Convergence checks rerun the study; they never run inside their own reruns.
-        if c and self.opts.checks and status == "ok":
+        if c and self.opts.checks and self.opts.convergence and status == "ok":
             keys = c.alg_names + c.y_names or [i.label for i in c.inputs]
             if "time_convergence" in c.checks:
                 t0c = time.perf_counter()

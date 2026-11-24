@@ -144,7 +144,8 @@ def describe(c: dict) -> str:
 
 # ------------------------------------------------------------------ one point (worker process)
 
-def run_point(spec: dict, study: dict | None, conditions: list[dict], duration: float | None = None) -> dict:
+def run_point(spec: dict, study: dict | None, conditions: list[dict], duration: float | None = None,
+              convergence: bool = True) -> dict:
     """One sweep point, start to end. Runs in a worker process: imports happen here."""
     from .assembly import load
     from .run import Run, RunOptions
@@ -155,14 +156,16 @@ def run_point(spec: dict, study: dict | None, conditions: list[dict], duration: 
         asm = load(sp, opts)
         c = compile_study(st, asm.seat_map, asm.instance_ids) if st else None
         res = asyncio.run(Run("pt", asm.built, c, asm.seats, sp.get("surfaces", []),
-                              RunOptions(realtime=False, t_end=duration if not c else None), faces=asm.faces).execute())
+                              RunOptions(realtime=False, t_end=duration if not c else None, convergence=convergence),
+                              faces=asm.faces).execute())
     except (ConditionError, StudyError) as e:
         return {"status": "error", "error": str(e), "trusted": False, "metrics": {}, "requirements": [], "checks_failed": []}
     failed = [ch["name"] for ch in res["checks"] if ch["status"] == "fail"]
+    conv = {ch["name"]: ch["status"] for ch in res["checks"] if ch["name"].endswith("_convergence")}
     trusted = res["status"] != "error" and not any(n in TRUST_CHECKS for n in failed)
     return {"status": res["status"], "error": (res.get("error") or {}).get("message"), "trusted": trusted,
             "metrics": res.get("metrics", {}), "requirements": [{k: r[k] for k in ("name", "status", "detail")} for r in res["requirements"]],
-            "checks_failed": failed, "wall_s": res.get("wall_s")}
+            "checks_failed": failed, "wall_s": res.get("wall_s"), "convergence_checks": conv}
 
 
 # ------------------------------------------------------------------ sweeps
@@ -228,16 +231,20 @@ class Sweep:
         self.done = 0
         self.total = math.prod(len(v) for v in self.values)
 
-    async def _run_many(self, pool, combos: list[tuple]) -> list[dict]:
+    async def _run_many(self, pool, combos: list[tuple], convergence: Callable[[tuple], bool] | bool = True,
+                        replace: bool = False) -> list[dict]:
         loop = asyncio.get_running_loop()
 
         async def one(combo):
             if self.stopped:
                 return None
             conds = self.base + point_conditions(self.axes, combo)
+            conv = convergence(combo) if callable(convergence) else convergence
             t0 = loop.time()
-            r = await loop.run_in_executor(pool, run_point, self.spec, self.study, conds)
-            pt = {"values": list(combo), "conditions": conds, **r}
+            r = await loop.run_in_executor(pool, run_point, self.spec, self.study, conds, None, conv)
+            pt = {"values": list(combo), "conditions": conds, "_conv_ran": conv, **r}
+            if replace:
+                self.points = [p for p in self.points if p["values"] != list(combo)]
             self.points.append(pt)
             self.done += 1
             if self.notify:
@@ -253,13 +260,81 @@ class Sweep:
         import multiprocessing as mp
         with ProcessPoolExecutor(max_workers=self.parallel, mp_context=mp.get_context("spawn")) as pool:
             grid = list(itertools.product(*self.values))
-            await self._run_many(pool, grid)
+            # Convergence rule (CONTRACT 54.3 / 56): convergence checks run at each axis's extremes
+            # (the other axes at their middle value) and at both points of every pair where a
+            # requirement flips; a failed one spreads to its axis neighbours; every other point is
+            # "inherited" from the checked points on its axis line.
+            await self._run_many(pool, grid, convergence=lambda cb: cb in self._extremes())
+            if not self.stopped:
+                await self._check_flip_pairs(pool)
+            if not self.stopped:
+                await self._spread_failed(pool)
             if self.mode == "boundary" and not self.stopped:
                 await self._boundaries(pool)
         self.status = "stopped" if self.stopped else "ok"
         if self.notify:
             await self.notify("sweep.done", {"sweep_id": self.id, "status": self.status, "points": len(self.points)})
         return self.result()
+
+    def _extremes(self) -> set:
+        mids = [v[len(v) // 2] for v in self.values]
+        out = set()
+        for i, vals in enumerate(self.values):
+            for v in (vals[0], vals[-1]):
+                cb = list(mids)
+                cb[i] = v
+                out.add(tuple(cb))
+        return out
+
+    def _line_neighbours(self, combo: tuple) -> list[tuple]:
+        out = []
+        for i, vals in enumerate(self.values):
+            if combo[i] not in vals:
+                continue
+            k = vals.index(combo[i])
+            for kk in (k - 1, k + 1):
+                if 0 <= kk < len(vals):
+                    cb = list(combo)
+                    cb[i] = vals[kk]
+                    out.append(tuple(cb))
+        return out
+
+    def _req_state(self, p: dict, name: str) -> str:
+        if not p["trusted"]:
+            return "untrusted"
+        r = next((r for r in p["requirements"] if r["name"] == name), None)
+        return r["status"] if r else "untrusted"
+
+    async def _check_flip_pairs(self, pool) -> None:
+        by = {tuple(p["values"]): p for p in self.points}
+        names = sorted({r["name"] for p in self.points for r in p["requirements"]})
+        todo = set()
+        for combo, p in by.items():
+            for nb in self._line_neighbours(combo):
+                q = by.get(nb)
+                if q is None:
+                    continue
+                for n in names:
+                    a, b = self._req_state(p, n), self._req_state(q, n)
+                    if a != b and {a, b} <= {"pass", "fail"}:
+                        todo |= {c for c in (combo, nb) if not by[c]["_conv_ran"]}
+        if todo:
+            self.total += len(todo)
+            await self._run_many(pool, sorted(todo, key=str), convergence=True, replace=True)
+
+    async def _spread_failed(self, pool) -> None:
+        """A failed convergence check spreads to its axis neighbours, round after round, until the
+        neighbours pass or the axis ends: a point is never inherited from a failed check."""
+        for _ in range(max(len(v) for v in self.values)):
+            by = {tuple(p["values"]): p for p in self.points}
+            todo = set()
+            for combo, p in by.items():
+                if p["_conv_ran"] and any(st == "fail" for st in p.get("convergence_checks", {}).values()):
+                    todo |= {nb for nb in self._line_neighbours(combo) if nb in by and not by[nb]["_conv_ran"]}
+            if not todo or self.stopped:
+                return
+            self.total += len(todo)
+            await self._run_many(pool, sorted(todo, key=str), convergence=True, replace=True)
 
     async def _boundaries(self, pool) -> None:
         names = sorted({r["name"] for p in self.points for r in p["requirements"]})
@@ -295,7 +370,7 @@ class Sweep:
                     mid = (a + b) / 2
                     mv = f"{mid} {unit_str}" if unit_str and unit_str != "dimensionless" else mid
                     self.total += 1
-                    [pm] = await self._run_many(pool, [(mv,)])
+                    [pm] = await self._run_many(pool, [(mv,)], convergence=True)
                     sm = state(pm)
                     if sm == "untrusted":
                         res["unresolved"] = f"a bisection point at {mv} failed its checks ({', '.join(pm['checks_failed']) or pm['status']})"
@@ -313,11 +388,51 @@ class Sweep:
                                     "crossings": crossings,
                                     "summary": _summary(name, seq, crossings)})
 
+    def _fmt_value(self, v) -> dict:
+        if isinstance(v, (int, float)):
+            return {"value": float(v), "unit": "", "text": f"{v:.6g}"}
+        q = _q(v, "axis value")
+        unit = "" if str(q.units) == "dimensionless" else f"{q.units:~}"
+        return {"value": float(f"{q.magnitude:.12g}"), "unit": unit, "text": f"{q.magnitude:.6g} {unit}".strip()}
+
     def result(self) -> dict:
+        pts = sorted(self.points, key=lambda p: [_num(v) for v in p["values"]])
+        index = {tuple(p["values"]): i for i, p in enumerate(pts)}
+        any_conv = any(p.get("convergence_checks") for p in pts)
+        out_pts = []
+        for i, p in enumerate(pts):
+            q = {k: v for k, v in p.items() if not k.startswith("_")}
+            q["index"] = i
+            q["values"] = [self._fmt_value(v) for v in p["values"]]
+            if not any_conv:
+                q["convergence"] = "not_requested"  # the study asks for no convergence check
+            elif p["_conv_ran"]:
+                q["convergence"] = "checked"
+            else:
+                # inherit from the nearest checked points on each axis line through this point
+                inh = []
+                for i_ax, vals in enumerate(self.values):
+                    if p["values"][i_ax] not in vals:
+                        continue
+                    k = vals.index(p["values"][i_ax])
+                    for step in (-1, 1):
+                        kk = k + step
+                        while 0 <= kk < len(vals):
+                            cb = list(p["values"])
+                            cb[i_ax] = vals[kk]
+                            j = index.get(tuple(cb))
+                            if j is not None and pts[j]["_conv_ran"]:
+                                inh.append(j)
+                                break
+                            kk += step
+                failed_src = [j for j in inh if any(st == "fail" for st in pts[j].get("convergence_checks", {}).values())]
+                q["convergence"] = "inherited" if inh and not failed_src else "unverified"
+                q["inherits_from"] = sorted(set(inh))
+            out_pts.append(q)
         return {"sweep_id": self.id, "status": self.status, "mode": self.mode,
-                "axes": [{"condition": describe(a), "values": v} for a, v in zip(self.axes, self.values)],
-                "points": sorted(self.points, key=lambda p: [_num(v) for v in p["values"]]),
-                "boundaries": self.boundaries}
+                "axes": [{"condition": describe(a), "values": [self._fmt_value(x) for x in v]}
+                         for a, v in zip(self.axes, self.values)],
+                "points": out_pts, "boundaries": self.boundaries}
 
 
 def _summary(name: str, seq, crossings) -> str:

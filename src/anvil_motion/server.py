@@ -91,6 +91,7 @@ class Service:
             "sweep.start": self.sweep_start,
             "sweep.stop": self.sweep_stop,
             "sweep.result": self.sweep_result,
+            "sweep.rerun_point": self.sweep_rerun_point,
         }
 
     @property
@@ -282,7 +283,9 @@ class Service:
             c = compile_study(st, self.need().seat_map, self.need().instance_ids)
         except StudyError as e:
             return {"issues": [{"severity": "error", "message": str(e), "where": e.where, "kind": e.kind}]}
-        return {"issues": [{"severity": "warn", "message": w} for w in c.warnings], "series": c.series()}
+        return {"issues": [{"severity": "warn", "message": w} for w in c.warnings], "series": c.series(),
+                "controls": [{k: v for k, v in d.items() if not k.endswith("_si")} for d in c.controls.values()],
+                "condition_parameters": _condition_parameters(st)}
 
     async def run_start(self, study: Any = None, overrides: dict | None = None, realtime: bool = True,
                         duration: float | None = None, couple: dict | None = None, time: dict | None = None,
@@ -355,6 +358,7 @@ class Service:
         controls = [{k: v for k, v in d.items() if not k.endswith("_si")} for d in (c.controls.values() if c else [])]
         board_inputs = await self._board_inputs(c.couple) if (c and c.couple and interactive) else []
         return {"run_id": run_id, "series": c.series() if c else [], "t_end": t_end, "controls": controls,
+                "condition_parameters": _condition_parameters(st),
                 "board_inputs": board_inputs,
                 "replaying": replay_inputs, "inputs_replayed": len(replay or [])}
 
@@ -562,6 +566,18 @@ class Service:
         return {"sweep_id": sid, "points": sw.total, "parallel": sw.parallel,
                 "estimate_s": round(sw.total * 0.4 / sw.parallel, 1)}
 
+    async def sweep_rerun_point(self, sweep_id: str, index: int, realtime: bool = False) -> dict:
+        """Run one sweep point again, recorded, so it can be watched (run.play) or inspected: the
+        same study and conditions as the point. Returns what run.start returns."""
+        e = self.sweeps.get(sweep_id)
+        if e is None:
+            raise RpcError("validation", f"no sweep {sweep_id!r}")
+        res = e["result"] or e["sweep"].result()
+        pts = res["points"]
+        if not (0 <= index < len(pts)):
+            raise RpcError("validation", f"index {index} is outside 0..{len(pts) - 1}")
+        return await self.run_start(study=e["sweep"].study, realtime=realtime, conditions=pts[index]["conditions"])
+
     async def sweep_stop(self, sweep_id: str) -> dict:
         e = self.sweeps.get(sweep_id)
         if e is None:
@@ -621,6 +637,23 @@ class Service:
                 await ws.send(out)
             except ConnectionClosed:
                 pass
+
+
+def _condition_parameters(study: dict | None) -> list[dict]:
+    """Study parameters marked "condition": true, for the app's condition sliders (CONTRACT 54.5):
+    [{name, value, range, label, unit, source}]. range is required for a slider; without one the
+    entry says so instead of the app guessing."""
+    out = []
+    for name, p in ((study or {}).get("parameters") or {}).items():
+        if not isinstance(p, dict) or not p.get("condition"):
+            continue
+        e = {"name": name, "value": p.get("value"), "label": p.get("label", name), "source": p.get("source")}
+        if p.get("range"):
+            e["range"] = list(p["range"])
+        else:
+            e["note"] = "no range declared: give the parameter a range for a slider"
+        out.append(e)
+    return out
 
 
 def _json_default(o):
