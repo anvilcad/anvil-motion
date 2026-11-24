@@ -119,6 +119,12 @@ servo demo does), or attach a second part.
     means failing to hold**, so use `abs(final(tau)) < 0.95*tau_s` and the final
     angle error, not `max(abs(tau))`.
 
+- **Damping and the time step:** keep the PD's damping time constant I/Kd above
+  about 2·dt. On the bare SG90 arm (I ≈ 3e-5 kg·m²) Kd = 0.05 gives 0.7 ms,
+  under the 1 ms step, and `time_convergence` fails at loads below about 100 g.
+  Either lower Kd for light arms or use `dt` 0.25 ms. A sweep's convergence
+  markers show where.
+
 **DC motor** (`motor_launch.py`):
 - `tau = -tau_s*(u + omega/w_free)`, with `u` in [-1, 1] the duty cycle.
 - `u = 0` is the motor's short-circuit brake, not a free coast. Coasting would
