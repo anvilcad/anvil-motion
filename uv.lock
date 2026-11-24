@@ -19,7 +19,10 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "coacd" },
+    { name = "manifold3d" },
     { name = "pytest" },
+    { name = "trimesh" },
 ]
 
 [package.metadata]
@@ -35,7 +38,12 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=9.2.0" }]
+dev = [
+    { name = "coacd", specifier = ">=1.0.14" },
+    { name = "manifold3d", specifier = ">=3.5.5" },
+    { name = "pytest", specifier = ">=9.2.0" },
+    { name = "trimesh", specifier = ">=5.2.2" },
+]
 
 [[package]]
 name = "cantera"
@@ -57,6 +65,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ee/5a/eddaa256814c74b1ee14b3a5c6189db22e9a6d7856e4223584faac82e6fe/cantera-3.2.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:e11a218359b6b21123f5f2701f72bacc17581f2acbbbdff121e723499d9cf591", size = 5594649, upload-time = "2025-11-18T01:14:10.028Z" },
     { url = "https://files.pythonhosted.org/packages/39/ff/ea9e4a7e09ede234b1f8f987003cde62a9fa242f0157d1343a7ced3e37ca/cantera-3.2.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:fbdca971caa5df204cf077523fc6d7d9bbfed1cb40d7b3f2e48958088d9853c0", size = 11844365, upload-time = "2025-11-18T01:14:12.868Z" },
     { url = "https://files.pythonhosted.org/packages/47/e9/9a44ca1002e2f5cf7432b8fda05c6721f4b6ca696ac76b8f37f8bc4d1ee6/cantera-3.2.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:45b13e4232efde00e279b56ef09225d88d54b06260afec27bac2631caa4c5786", size = 19290981, upload-time = "2025-11-18T01:14:16.474Z" },
+]
+
+[[package]]
+name = "coacd"
+version = "1.0.14"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3d/94/622a380a5c4cac78c1f19379b1d3fa193903f848311c200924309797abf8/coacd-1.0.14-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:4cd9e1f327af766f6364e79e384ebfe152780a3d8dbbd09ce0756ec14f9e1256", size = 3426003, upload-time = "2026-08-28T21:53:32.005Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/3e/e930a366ec69a966f1a55307b52d036d266314e2f6c58e72e212fdc09182/coacd-1.0.14-cp39-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:1242941fc9d49ebcb0368c68f31c86e278b9a6f1a255d11da2f1668797e2626e", size = 2584591, upload-time = "2026-08-28T21:53:33.537Z" },
+    { url = "https://files.pythonhosted.org/packages/88/7c/ec7edfc77c48fe97434ae813eca7614103289105bb546952ed9a0a266ce8/coacd-1.0.14-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:6c135b717af096523bbebf1fd8d326e8950c024237fe9806ad46dedd8b4c31f0", size = 2651838, upload-time = "2026-08-28T21:53:34.776Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/28/edbc4d6766fb3504bf15dabe7340e5686c72b9e3be030b3c8c40469e7af6/coacd-1.0.14-cp39-abi3-win_amd64.whl", hash = "sha256:6b548f44d9a4694cde594dc8cc8fefa678fb7c88153583be4e8b2c707de8fbbd", size = 1487726, upload-time = "2026-08-28T21:53:36.6Z" },
 ]
 
 [[package]]
@@ -116,6 +138,45 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/01/e1/2069291243c926a2ff1cd706c7f3eeb9b62144bf60f77c9fb9ff2fb26bd3/iniconfig-2.3.1.tar.gz", hash = "sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960", size = 21209, upload-time = "2026-10-06T22:48:38.076Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl", hash = "sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7", size = 7552, upload-time = "2026-10-06T22:48:36.959Z" },
+]
+
+[[package]]
+name = "manifold3d"
+version = "3.5.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9e/f0/6884cbd1f12f80345eff5e78a94eb5c606d45ee37d9be454ab9547557fa6/manifold3d-3.5.5.tar.gz", hash = "sha256:c506df413e749c80d323998c3ec7e2cb6e29e1a97b7d73e8740ddfb3490aa64f", size = 309635, upload-time = "2026-11-13T03:13:35.903Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2e/0e/adcb9ae6937eb63a5c2dd50d806443c484b59d876a81609c4260601791af/manifold3d-3.5.5-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:4692c90e9b5a445ff72796b364a0726f5f7b7b64a9843a24cd6eac4998d037bd", size = 1843978, upload-time = "2026-11-13T03:12:44.834Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/1a/d2d35e44aa00ca082f464f3b3d91ce675c3c54b50b97b78e77a8956c43ba/manifold3d-3.5.5-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:de6d9d4512c8b5c5c30f5b20318e87af08f7bf28db136326d1bdc40da7b7c024", size = 1005659, upload-time = "2026-11-13T03:12:46.711Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/a0/729274861d0bb19ea4853a109426bc1b1c9e9d2f8dd94bf4c5819b818b53/manifold3d-3.5.5-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:a75125bbe245f5ada4e0463983ebdfd9a7443205a55c37bf2da6ab7f41cd0ae3", size = 885569, upload-time = "2026-11-13T03:12:48.781Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/0d/7ee766608398abbd5ebcce47b8eaacdfaf1f32450d1b538a1ca192e41df8/manifold3d-3.5.5-cp314-cp314-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5349dc5ef07cfa540b1192bd71f7bcc37e0fc9e99956c1c5beb00af540ced763", size = 1245164, upload-time = "2026-11-13T03:12:51.216Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/61/98ec11885362bc26222bcff40d300fc201c6aacf5419951b1f7b491db52e/manifold3d-3.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f2825bc961d939ce15e27dca621656f9aaabf920ef43020c1fdf4fabcdc85a3e", size = 1342518, upload-time = "2026-11-13T03:12:52.998Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/7f/e6ec80f6e3cecf6e0e421f14f6befdca57fafcd38907e5ce0c5bf5ea3927/manifold3d-3.5.5-cp314-cp314-win_amd64.whl", hash = "sha256:31b2c71ebf28c644eada03459653ee18e4f9571a4f677569a7dc9658d7d1672a", size = 1069086, upload-time = "2026-11-13T03:12:54.269Z" },
+    { url = "https://files.pythonhosted.org/packages/31/92/3961ce647b0fa1b7aa7f30e44e753da5f1521198cd8a31a4367eb070d2e2/manifold3d-3.5.5-cp314-cp314-win_arm64.whl", hash = "sha256:a55c2b86d56909fbed9abe1d774480eafa98f7e0295c6d3ae0e18225f52a08e1", size = 1180425, upload-time = "2026-11-13T03:12:55.59Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/0d/fc65ac9a5a447f8e3107aa9a65a29962471e064848c8c265153d96e2c976/manifold3d-3.5.5-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:bb5f9faf671f21b84d638ffceadcb5c0f72ca28ccd4e49a6d992e2c37ce07907", size = 1854743, upload-time = "2026-11-13T03:12:56.977Z" },
+    { url = "https://files.pythonhosted.org/packages/55/b3/397afca5edf171e7b43ac07a6c6c64f3c3dca8ab36306e6ab19e9ac697de/manifold3d-3.5.5-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:1ab96a7d92c811015eb4038a4c0894da0a806115e0f8574cd4941a8f9e8e6891", size = 1011616, upload-time = "2026-11-13T03:12:58.356Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/97/68079aa352098d36783d1a5f9d70f173aef512edeb5cfd53cab833ed3e02/manifold3d-3.5.5-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:146e6d07eac4893c0aea59270f8c6561798de3c187023bc9e1d216a5bd06e2dc", size = 891351, upload-time = "2026-11-13T03:12:59.755Z" },
+    { url = "https://files.pythonhosted.org/packages/45/f7/8baeae5686b1d12bd0365112050496cce79aeb1a95f15aed0fe6ce5f3276/manifold3d-3.5.5-cp314-cp314t-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:3a4eb0fd559452b77c12a6486d8fa9a1984a093548f442d49eeb11828ca95a57", size = 1253990, upload-time = "2026-11-13T03:13:01.219Z" },
+    { url = "https://files.pythonhosted.org/packages/14/95/2b6d15460f090138aa83a5eb29d70e436a9edce3d343743a2bfdf3a57515/manifold3d-3.5.5-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ae95fc75bd3239af6d5d93434fa229cbcd97516323d65259aaafd574e470f0ca", size = 1350596, upload-time = "2026-11-13T03:13:02.578Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/a6/8d6ed3e5eb6e1cddced27713f3f14b108112fff7ce1b6cc8affd9d03e127/manifold3d-3.5.5-cp314-cp314t-win_amd64.whl", hash = "sha256:e09fdcaa26d4290c11ea8d9b64645151e2e9da522cf6dcf7133b026b555ce299", size = 1070531, upload-time = "2026-11-13T03:13:03.931Z" },
+    { url = "https://files.pythonhosted.org/packages/bf/22/34aaf3c9dbf6866c7442f8d242f16c036b8121916b2a896c7b74b4c0325b/manifold3d-3.5.5-cp314-cp314t-win_arm64.whl", hash = "sha256:8e3740554edaf8025144116bd53be4d6768a2991d5892a530965eada3830c704", size = 1183082, upload-time = "2026-11-13T03:13:05.35Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/f4/f1c5c5f0059a1df411b81302685375b71c3baab067c2355ba8c95a2458ff/manifold3d-3.5.5-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:23e4a041147a3256e91bc20f21847a5343c3e6b9ceb2cfd81bd020950927fef0", size = 1844097, upload-time = "2026-11-13T03:13:06.937Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/51/d718335aa4c796dbdfc405e10b58e520aaa2b9a957f9c56f6765d72fbac5/manifold3d-3.5.5-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:06052dc331e3e2d83e83b98a16bbc95b4b61fb775702a77e86d9523ecdd656e5", size = 1005650, upload-time = "2026-11-13T03:13:08.41Z" },
+    { url = "https://files.pythonhosted.org/packages/83/cc/99790c6ca27b37441c951243ff1dc6d4bd9b07bf5ab005b8dae11f689143/manifold3d-3.5.5-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:096d8c6c4c7b64baca7aa3be37466e9287cc418dc2153969693fa5de34618c05", size = 885693, upload-time = "2026-11-13T03:13:09.841Z" },
+    { url = "https://files.pythonhosted.org/packages/10/30/9817943c689df2e9d6581f043a17736b99ebf5beec6ad9f654ba77b8cea9/manifold3d-3.5.5-cp315-cp315-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:928b19c349ef3dd46e1e93b839ad5aa73e11d7bd6ba8574050e7ea89538fbaa1", size = 1245189, upload-time = "2026-11-13T03:13:11.372Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/f3/caf23405d88469161c58def571e7f394390611403791ac68856eb0c6ba01/manifold3d-3.5.5-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:883e9701f9c1e959a5e313e52a0011a2a07240f81e5358ba36331b3905d8ccb4", size = 1342512, upload-time = "2026-11-13T03:13:12.89Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/f1/11e5d3869efd97a6da8d9bf70bfb4b5be60cc5a89237b7de2c0a93a582ec/manifold3d-3.5.5-cp315-cp315-win_amd64.whl", hash = "sha256:7fc52d53d1207c0ac3523c1cca8cba449e0b32cfcf8efb78a43c199a8023bdec", size = 1069059, upload-time = "2026-11-13T03:13:14.707Z" },
+    { url = "https://files.pythonhosted.org/packages/22/d4/358589ac51a6e9324f01a2489acd6b4a41eef42dc731a04db9965eafa069/manifold3d-3.5.5-cp315-cp315-win_arm64.whl", hash = "sha256:435fb062efcd5365bbbac8a62acaf1c1e16ee2db3b41609986441bb58a1e72cb", size = 1180407, upload-time = "2026-11-13T03:13:16.002Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/17/d22f31594ff7ae34efe7a4e1111581ab8bd9d99654e8a35228c5a6c54076/manifold3d-3.5.5-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:72fb1477a2dc657557317007d92ec8e8e2ee1711181faec7d129855e79ebf7a9", size = 1854703, upload-time = "2026-11-13T03:13:17.378Z" },
+    { url = "https://files.pythonhosted.org/packages/06/a4/4aab3f3a2d2c6ac718c6a258df922167ec18cb3c71bbf155489df502aef2/manifold3d-3.5.5-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:7c2a6c3a62b47990adcfcbd9fda2fbdcf6bde41d48662fba9369616710c26ebc", size = 1011586, upload-time = "2026-11-13T03:13:18.785Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/e5/7cb6692417efb5ae380d6547fdde459238e3922912c62212c0036e5d2609/manifold3d-3.5.5-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:c38ce4dbb9aea81d53e993d8f56433057e86f7df4438ec04591dc6b8b1557891", size = 891312, upload-time = "2026-11-13T03:13:20.146Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/3f/7dc218383b77e2aed76b9eb80f16af5f763d02b028195f814f86d2a1365a/manifold3d-3.5.5-cp315-cp315t-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:b8713295f0beb1ce2aa732b99c3696175b84d26a4c818644306c093b1196bc5d", size = 1253920, upload-time = "2026-11-13T03:13:21.524Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/ea/9c743633847837727db9646eeae6f6d95ed5c0651ebd18d112674e03fe7f/manifold3d-3.5.5-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:dbdb4120ac1ce0b0689234b51eab3857053745ef65c96b48d2e1718605f55929", size = 1350529, upload-time = "2026-11-13T03:13:23.043Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/ab/827fb6fa0172a25a43c36646276c7a1657dc09ece07fdb59dfeac0cd87ef/manifold3d-3.5.5-cp315-cp315t-win_amd64.whl", hash = "sha256:3cc632c80bc50a1b7f75fa46dca12e42b1a64a3a5bf85e6fb493d353053a6fe4", size = 1070482, upload-time = "2026-11-13T03:13:24.595Z" },
+    { url = "https://files.pythonhosted.org/packages/79/69/a140568bda6d89c767f8bbb1a4102d76626a777c4418dabea8e16862f3b7/manifold3d-3.5.5-cp315-cp315t-win_arm64.whl", hash = "sha256:3f6a293b2b51ab5e0ddb84c1c5688334b4a522f728f5dcd1dd47084c796c5d06", size = 1183103, upload-time = "2026-11-13T03:13:25.987Z" },
 ]
 
 [[package]]
@@ -406,6 +467,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2bb238361cd4ae6125a569b4db67cd9e79846ba2d68c/sympy-1.14.0.tar.gz", hash = "sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517", size = 7793921, upload-time = "2025-04-27T18:05:01.611Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl", hash = "sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5", size = 6299353, upload-time = "2025-04-27T18:04:59.103Z" },
+]
+
+[[package]]
+name = "trimesh"
+version = "5.2.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/98/38/e6dfd38aec853a6699a1fd765c68d47fdacdb562761d80a5dd0cef85f6d1/trimesh-5.2.2.tar.gz", hash = "sha256:720b37ba1c72617c96fa1906cfd8beccd7abab808dbd63799d8600a0e95a891a", size = 894423, upload-time = "2026-11-22T02:23:11.48Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/65/6a/b762dba087a749a45db73b0dde30c00661f9181dbe3ca4cba1cab28fcdae/trimesh-5.2.2-py3-none-any.whl", hash = "sha256:579ab2cf8e4eef32d15b2915843f16dac87c8142530c833309c28c3e54dee7c9", size = 755355, upload-time = "2026-11-22T02:23:09.474Z" },
 ]
 
 [[package]]
