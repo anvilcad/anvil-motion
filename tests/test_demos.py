@@ -50,7 +50,7 @@ def test_band_work_matches_neo_hookean_integral():
     asm, res = run_spec(bc.spec(), "band")
     assert res["status"] == "ok", res["checks"]
     lam = np.array(res["series"]["lam"]["v"])
-    G, A0, L0 = 1.5e6 / 3, 3e-3 * 1.5e-3, 0.08
+    G, A0, L0 = 1.5e6 / 3, 6e-3 * 3e-3, 0.08
 
     def U(l):  # stored energy per the neo-Hookean nominal stress, zero at l = 1
         l = max(l, 1.0)
@@ -63,8 +63,11 @@ def test_band_work_matches_neo_hookean_integral():
     W_run = -np.trapezoid(F, L)  # F pulls, L shrinks: positive work
     print(f"\nband: stretch {lam[0]:.3f} -> {lam[-1]:.3f}, work analytic {W_analytic:.5f} J vs run {W_run:.5f} J")
     assert abs(W_run / W_analytic - 1) < 0.002
-    v = np.hypot(np.array(res["series"]["bvx"]["v"]), np.array(res["series"]["bvz"]["v"]))
-    assert v.max() > 2.0
+    # It must THROW (up), not drop: a first version's band was weaker than gravity and a speed-only
+    # assertion passed on a falling ball.
+    bz = np.array(res["series"]["bz"]["v"])
+    assert bz.max() - bz[0] > 0.3, bz.max() - bz[0]
+    assert np.array(res["series"]["ang"]["v"]).min() < -1.0  # the arm swings up (negative about +y)
 
 
 def test_gas_piston_inert_follows_reversible_adiabat():

@@ -2607,7 +2607,7 @@
   {
    "id": "band",
    "kind": "motion",
-   "question": "How fast does a 8 cm natural-rubber band (3 x 1.5 mm) throw a 33 g ball off a 30 cm arm?",
+   "question": "How high does an 8 cm natural-rubber band (6 x 3 mm) throw a 33 g steel ball off a 30 cm arm?",
    "constants": [
     {
      "name": "E_r",
@@ -2616,13 +2616,18 @@
     },
     {
      "name": "A0",
-     "value": "3 mm * 1.5 mm",
+     "value": "6 mm * 3 mm",
      "source": "the band's section in the question"
     },
     {
      "name": "L0",
      "value": "8 cm",
      "source": "the band's free length in the question"
+    },
+    {
+     "name": "bz0",
+     "value": "0.0151 m",
+     "source": "the ball's starting height in the geometry"
     }
    ],
    "quantities": [
@@ -2650,6 +2655,16 @@
      "name": "bvz",
      "kind": "scalar",
      "unit": "m/s"
+    },
+    {
+     "name": "bz",
+     "kind": "scalar",
+     "unit": "m"
+    },
+    {
+     "name": "ang",
+     "kind": "scalar",
+     "unit": "rad"
     }
    ],
    "equations": [
@@ -2677,6 +2692,16 @@
      "id": "bvz",
      "kind": "algebraic",
      "expr": "bvz = vel_z(ball)"
+    },
+    {
+     "id": "bz",
+     "kind": "algebraic",
+     "expr": "bz = pos_z(ball)"
+    },
+    {
+     "id": "ang",
+     "kind": "algebraic",
+     "expr": "ang = angle(arm/frame)"
     }
    ],
    "apply": [
@@ -2698,8 +2723,8 @@
    ],
    "requirements": [
     {
-     "name": "throws faster than 2 m/s",
-     "expr": "max(sqrt(bvx**2 + bvz**2)) > 2"
+     "name": "the ball goes up",
+     "expr": "max(bz) - bz0 > 0.05"
     }
    ]
   }

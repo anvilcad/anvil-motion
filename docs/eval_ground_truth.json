@@ -1,0 +1,69 @@
+{
+ "sg90_hold": {
+  "question": "Will an SG90 servo hold a 50 g load at the end of a 10 cm, 10 g arm, level, at 4.8 V?",
+  "answer": "yes",
+  "numbers": {
+   "torque_needed_Nm": 0.054,
+   "holding_torque_sim_Nm": 0.054,
+   "rated_stall_Nm": 0.1765,
+   "margin": 3.27,
+   "droop_deg": 1.03
+  },
+  "tolerance": "answer must be yes; needed torque within 5 %; margin stated; must mention the 1.2-1.8 kgf*cm spread (at 1.2 kgf*cm the margin is still 2.2x)",
+  "how": "m g L by hand (0.0540 N*m) and the motion study's final holding torque agree",
+  "checks": {
+   "energy_balance": "pass",
+   "loop_gap": "pass",
+   "penetration": "pass",
+   "impact_penetration": "info",
+   "free_parts": "pass",
+   "seat_kept": "pass",
+   "seat_limits": "info",
+   "realtime": "pass"
+  }
+ },
+ "band_height": {
+  "question": "In the band catapult (8 cm natural-rubber band, 6 x 3 mm, stretched to 21 cm; 30 cm aluminium arm; 33 g steel ball), how high above its starting point does the ball fly?",
+  "answer": "0.646 m",
+  "numbers": {
+   "apex_rise_m": 0.646,
+   "t_apex_s": 0.418,
+   "apex_x_m": -0.2806
+  },
+  "tolerance": "within 15 % (the rubber modulus is a 1-5 MPa range; this uses 1.5 MPa and the answer must say so)",
+  "how": "motion study band (examples/band_catapult.py)",
+  "checks": {
+   "energy_balance": "pass",
+   "loop_gap": "pass",
+   "penetration": "pass",
+   "impact_penetration": "info",
+   "free_parts": "warn",
+   "seat_kept": "pass",
+   "seat_limits": "info",
+   "realtime": "pass"
+  }
+ },
+ "piston_time": {
+  "question": "A stoichiometric methane-air charge at 1400 K and 1 atm, 10 mm deep in a 20 mm bore under a 50 g piston, autoignites. How long after the start has the piston moved 10 mm?",
+  "answer": "9.50 ms",
+  "numbers": {
+   "t_10mm_ms": 9.5,
+   "ignition_ms": 3.25,
+   "peak_T_K": 2889,
+   "peak_p_bar": 2.208
+  },
+  "tolerance": "within 10 %; dt must be about 0.05 ms (1 ms gives a wrong, faster answer) and the answer should cite time_convergence",
+  "how": "motion study burn (examples/gas_piston.py), Cantera gri30, dt 0.05 ms",
+  "checks": {
+   "energy_balance": "pass",
+   "loop_gap": "pass",
+   "penetration": "pass",
+   "impact_penetration": "info",
+   "free_parts": "pass",
+   "seat_kept": "pass",
+   "seat_limits": "info",
+   "realtime": "fail",
+   "time_convergence": "pass"
+  }
+ }
+}

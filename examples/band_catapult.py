@@ -31,18 +31,20 @@ def spec():
     floor = box("floor", (3.0, 0.5, 0.02), pos=(-1.0, 0, Z_FLOOR - 0.01), grounded=True, rho=STEEL)
     study = {
         "id": "band", "kind": "motion",
-        "question": "How fast does a 8 cm natural-rubber band (3 x 1.5 mm) throw a 33 g ball off a 30 cm arm?",
+        "question": "How high does an 8 cm natural-rubber band (6 x 3 mm) throw a 33 g steel ball off a 30 cm arm?",
         "constants": [
             {"name": "E_r", "value": "1.5 MPa",
              "source": "natural rubber, small-strain Young's modulus 1-5 MPa (NETZSCH NR, https://analyzing-testing.netzsch.com/en/polymers-netzsch-com/elastomers/nr-natural-rubber); pure-gum vulcanizates 1-2 MPa (L. A. Wood, NIST). verified: false (read via search summaries)"},
-            {"name": "A0", "value": "3 mm * 1.5 mm", "source": "the band's section in the question"},
+            {"name": "A0", "value": "6 mm * 3 mm", "source": "the band's section in the question"},
             {"name": "L0", "value": "8 cm", "source": "the band's free length in the question"},
+            {"name": "bz0", "value": "0.0151 m", "source": "the ball's starting height in the geometry"},
         ],
         "quantities": [
             {"name": "L", "kind": "scalar", "unit": "m"},
             {"name": "lam", "kind": "scalar", "unit": "1"},
             {"name": "F_band", "kind": "scalar", "unit": "N"},
             {"name": "bvx", "kind": "scalar", "unit": "m/s"}, {"name": "bvz", "kind": "scalar", "unit": "m/s"},
+            {"name": "bz", "kind": "scalar", "unit": "m"}, {"name": "ang", "kind": "scalar", "unit": "rad"},
         ],
         "equations": [
             {"id": "len", "kind": "algebraic", "expr": "L = length(arm@[0.05,0.021,0], frame@[%g,%g,%g])" % tuple(ANCHOR)},
@@ -51,11 +53,16 @@ def spec():
             {"id": "band", "kind": "algebraic", "expr": "F_band = E_r/3 * A0 * max(0, lam - 1/lam**2)"},
             {"id": "bvx", "kind": "algebraic", "expr": "bvx = vel_x(ball)"},
             {"id": "bvz", "kind": "algebraic", "expr": "bvz = vel_z(ball)"},
+            {"id": "bz", "kind": "algebraic", "expr": "bz = pos_z(ball)"},
+            # seat axis is +y: lifting the arm tip is a NEGATIVE angle
+            {"id": "ang", "kind": "algebraic", "expr": "ang = angle(arm/frame)"},
         ],
         "apply": [{"force": "F_band", "between": ["arm@[0.05,0.021,0]", "frame@[%g,%g,%g]" % tuple(ANCHOR)]}],
         "time": {"end": "1.0 s", "dt": "1 ms"},
         "checks": ["units", "energy_balance"],
-        "requirements": [{"name": "throws faster than 2 m/s", "expr": "max(sqrt(bvx**2 + bvz**2)) > 2"}],
+        # The direction matters: a first version's band was weaker than gravity, the arm fell, and a
+        # speed-only requirement passed on a FALLING ball. Ask for height gained.
+        "requirements": [{"name": "the ball goes up", "expr": "max(bz) - bz0 > 0.05"}],
     }
     return {"name": "band-catapult", "revision": 1, "instances": [frame, arm, stop, ball, floor], "surfaces": [],
             "studies": [study]}
