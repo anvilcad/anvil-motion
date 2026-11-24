@@ -292,7 +292,7 @@ class CircuitsLink:
         await self.call("sim.start", **args)
 
     async def step(self, dt: float, inputs: list[dict]):
-        r = await self.call("sim.step", seconds=dt, pins=self.pins, **({"inputs": inputs} if inputs else {}))
+        r = await self.call("sim.step", seconds=dt, pins=self.pins, **({"inputs": inputs} if inputs else {}), **self.extra())
         self.last = r.get("pins", {})
         self._collect(r)
         return r
@@ -305,7 +305,7 @@ class CircuitsLink:
 
     def start_chunk(self, dt: float) -> None:
         n = max(1, int(round(self.CHUNK / dt)))
-        self._pending = asyncio.create_task(self.call("sim.step", seconds=n * dt, sub=dt, pins=self.pins))
+        self._pending = asyncio.create_task(self.call("sim.step", seconds=n * dt, sub=dt, pins=self.pins, **self.extra()))
         self._buf = getattr(self, "_buf", [])
 
     async def advance_chunked(self, dt: float) -> None:
@@ -328,23 +328,45 @@ class CircuitsLink:
                 pass
 
     def _collect(self, r: dict) -> None:
-        """Firmware outputs to relay to the app (CONTRACT 55): serial text since the last frame,
-        pin levels, LEDs and displays when circuits sends them."""
+        """Firmware outputs to relay to the app (CONTRACT 55). circuits 9dad81b returns
+        display {serial (new text), leds, servos, displays (only when changed), heaters?} with every
+        sim.step, plus lines/vars when a trace or watch was asked for."""
         out = getattr(self, "_out", None)
         if out is None:
             out = self._out = {"serial": ""}
-        if r.get("serial"):
-            out["serial"] += r["serial"]
-        for k in ("leds", "displays", "lines"):
-            if r.get(k) is not None:
-                out[k] = r[k]
+        disp = r.get("display") or {}
+        if disp.get("serial"):
+            out["serial"] += disp["serial"]
+        for k in ("leds", "servos", "heaters"):
+            if disp.get(k) is not None:
+                out[k] = disp[k]
+        if disp.get("displays"):
+            out.setdefault("displays", {}).update(disp["displays"])
+        if r.get("lines"):
+            acc = out.setdefault("lines", {})
+            for ln in r["lines"]:
+                key = (ln.get("file"), ln.get("line"))
+                acc[key] = acc.get(key, 0) + int(ln.get("hits", 0))
+        if r.get("vars"):
+            out["vars"] = r["vars"]
         if r.get("pins"):
             out["pins"] = {p: v.get("level") for p, v in r["pins"].items()}
 
     def take_outputs(self) -> dict:
         out = getattr(self, "_out", None) or {"serial": ""}
         self._out = {"serial": ""}
+        if "lines" in out:  # (file, line) -> hits, as a JSON list
+            out["lines"] = [{"file": f, "line": ln, "hits": h} for (f, ln), h in sorted(out["lines"].items(), key=lambda x: (str(x[0][0]), x[0][1] or 0))]
         return out
+
+    def extra(self) -> dict:
+        """trace/watch from the study's couple block, passed to every sim.step."""
+        x = {}
+        if self.cfg.get("trace"):
+            x["trace"] = self.cfg["trace"] if isinstance(self.cfg["trace"], dict) else {"every": 64, "files": "sketch"}
+        if self.cfg.get("watch"):
+            x["watch"] = list(self.cfg["watch"])
+        return x
 
     def value(self, pin: str, attr: str) -> float:
         p = self.last.get(str(pin).lstrip("D"), {})
@@ -684,7 +706,7 @@ class Run:
                                 applied_since_frame.append(rec)
                             board_due = []
                             r = await link.call("sim.step", seconds=n_ex * dt, sub=dt, pins=link.pins,
-                                                **({"inputs": sent} if sent else {}))
+                                                **({"inputs": sent} if sent else {}), **link.extra())
                             link._collect(r)
                             ex_buf = [s_.get("pins", {}) for s_ in r.get("steps", [])] or [r.get("pins", {})]
                         link.last = ex_buf.pop(0)

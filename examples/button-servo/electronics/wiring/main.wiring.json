@@ -1,0 +1,36 @@
+{
+ "name": "main",
+ "revision": 6,
+ "board": "uno",
+ "parts": [
+  {
+   "id": "uno",
+   "type": "wokwi-arduino-uno"
+  },
+  {
+   "id": "sg90",
+   "type": "wokwi-servo"
+  },
+  {
+   "id": "btn",
+   "type": "wokwi-pushbutton"
+  }
+ ],
+ "wires": [
+  {
+   "id": "w1",
+   "from": "uno:9",
+   "to": "sg90:PWM"
+  },
+  {
+   "id": "w2",
+   "from": "uno:2",
+   "to": "btn:1.l"
+  },
+  {
+   "id": "w3",
+   "from": "btn:2.l",
+   "to": "uno:GND.1"
+  }
+ ]
+}

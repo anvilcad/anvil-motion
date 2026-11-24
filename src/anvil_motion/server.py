@@ -215,7 +215,8 @@ class Service:
             from .seats import recognise
             all_poses = {**poses, instance: new}
             grounded = [k for k, v in insts.items() if v.get("grounded")] or [next(iter(insts))]
-            seats, _ = await asyncio.to_thread(recognise, all_poses, faces, grounded)
+            coms = {k: all_poses[k].apply(insts[k].get("com", [0, 0, 0])) for k in all_poses}
+            seats, _ = await asyncio.to_thread(recognise, all_poses, faces, grounded, coms)
             mine = [s for s in seats if instance in (s.a, s.b)]
             out.update(snapped_pose=new.to_dict(), seated_on=on,
                        freedoms=[f for s in mine for f in s.freedoms()],
@@ -242,6 +243,29 @@ class Service:
             raise RpcError("validation", f"no motion study {study!r} in the assembly; pass the document")
         return st
 
+    async def _study_async(self, study: Any) -> dict | None:
+        """A study id resolves in the loaded spec, then (engine sessions) through the engine's study.get."""
+        if study is None or isinstance(study, dict) or study in self.s.studies:
+            return self._study(study)
+        if self.s.engine:
+            from websockets.asyncio.client import connect
+            try:
+                async with connect(self.s.engine, max_size=64 * 2 ** 20) as ws:
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "study.get", "params": {"id": study}}))
+                    while True:
+                        msg = json.loads(await ws.recv())
+                        if msg.get("id") == 1:
+                            break
+                st = (msg.get("result") or {}).get("study")
+                if st and st.get("kind") == "motion":
+                    self.s.studies[study] = st
+                    return st
+                if st:
+                    raise RpcError("validation", f"study {study!r} is kind {st.get('kind')!r}, not motion")
+            except OSError as e:
+                raise RpcError("runtime", f"the engine is not reachable to look up study {study!r}: {e}") from e
+        return self._study(study)
+
     def _compile(self, study: dict, overrides: dict | None = None):
         from anvil_lang.expr import StudyError
         asm = self.need()
@@ -252,7 +276,7 @@ class Service:
 
     async def study_validate(self, study: Any) -> dict:
         from anvil_lang.expr import StudyError
-        st = self._study(study)
+        st = await self._study_async(study)
         try:
             c = compile_study(st, self.need().seat_map, self.need().instance_ids)
         except StudyError as e:
@@ -275,7 +299,7 @@ class Service:
         self.need()
         await self.refresh(always=True)  # run what the project holds now, not what it held at load
         asm = self.need()
-        st = self._study(study)
+        st = await self._study_async(study)
         spec_run, model_opts = asm.spec, None
         if conditions:
             from .sweep import ConditionError, apply_conditions
@@ -328,8 +352,26 @@ class Service:
         entry["task"] = asyncio.create_task(go())
         t_end = (c.t_end if c else (duration or 5.0))
         controls = [{k: v for k, v in d.items() if not k.endswith("_si")} for d in (c.controls.values() if c else [])]
+        board_inputs = await self._board_inputs(c.couple) if (c and c.couple and interactive) else []
         return {"run_id": run_id, "series": c.series() if c else [], "t_end": t_end, "controls": controls,
+                "board_inputs": board_inputs,
                 "replaying": replay_inputs, "inputs_replayed": len(replay or [])}
+
+    async def _board_inputs(self, couple: dict) -> list:
+        """The emulated board's drivable parts (circuits sim.inputs), for the app's control panel."""
+        from .run import CircuitsLink
+        link = CircuitsLink(couple)
+        try:
+            from websockets.asyncio.client import connect
+            link.ws = await connect(link.url, max_size=64 * 2 ** 20)
+            if couple.get("project"):
+                await link.call("project.open", path=couple["project"])
+            return await link.call("sim.inputs", **({"wiring": couple["wiring"]} if couple.get("wiring") else {})) or []
+        except Exception as e:  # the panel can still show study controls
+            return [{"error": f"could not list the board's inputs: {e}"}]
+        finally:
+            if link.ws is not None:
+                await link.ws.close()
 
     async def run_input(self, run_id: str, value: Any, control: str, part: str | None = None) -> dict:
         """A live input while a run plays (CONTRACT 55): {part, control, value} for a board part,
@@ -469,7 +511,7 @@ class Service:
         self.need()
         await self.refresh(always=True)
         asm = self.need()
-        st = self._study(study)
+        st = await self._study_async(study)
         if st is not None and metrics:
             st = {**st, "metrics": list(st.get("metrics") or []) + list(metrics)}
         if st is not None:

@@ -151,8 +151,10 @@ def _interval_along(face: Face, d: np.ndarray, origin: np.ndarray) -> tuple[floa
     return min(s), max(s)
 
 
-def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded: list[str]) -> tuple[list[Seat], list[str]]:
-    """instances: id -> world pose; faces: id -> part-frame faces; grounded: ids."""
+def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded: list[str],
+              coms: dict[str, np.ndarray] | None = None) -> tuple[list[Seat], list[str]]:
+    """instances: id -> world pose; faces: id -> part-frame faces; grounded: ids; coms: id -> world
+    centre of mass (for the canonical direction of each seat's axis, see canonical())."""
     wf = {i: world_faces(i, p, faces.get(i, [])) for i, p in instances.items()}
     raw: list[tuple[str, str, dict]] = []  # (i, j, info) unordered pair, info per pair
     notes: list[str] = []
@@ -201,6 +203,7 @@ def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded
         base = f"{b}/{a}"
         counts[base] = counts.get(base, 0) + 1
         s.id = base if counts[base] == 1 else f"{base}#{counts[base]}"
+        canonical(s, (coms or {}).get(b))
         seats.append(s)
     return seats, notes
 
@@ -291,6 +294,31 @@ def _classify(a: str, b: str, fd: dict) -> Seat | None:
             seat.notes.append("travel limited to the channel's length; it leaves the channel beyond that")
         return seat
     return None  # flat resting contact: left to the contact fallback
+
+
+def canonical(seat: Seat, com_b) -> None:
+    """Make the sign of a seat's coordinate independent of how the engine happened to orient the
+    face (a hole cut from the top has its cylinder axis pointing down; anvil-19 found a piston's
+    pos() positive DOWNWARD that way). Rules, in order:
+    - a seat that slides (slider, cylindrical): + is the direction with more travel, which is out of a
+      closed end, away from a stop;
+    - a seat that only turns (hinge): + is right-handed about an axis pointing from the seat toward the
+      moving part's centre of mass;
+    - a tie keeps the engine's direction."""
+    z = seat.frame.rot([0, 0, 1])
+    flip = False
+    if seat.kind in ("slider", "cylindrical") and seat.limits:
+        lo, hi = seat.limits["min"], seat.limits["max"]
+        if abs(lo) > abs(hi) + 1e-9:
+            flip = True
+    elif seat.kind == "hinge" and com_b is not None:
+        if float(np.dot(np.asarray(com_b, float) - seat.frame.p, z)) < -1e-9:
+            flip = True
+    if flip:
+        from .spatial import quat_mul
+        seat.frame = Pose(seat.frame.p, quat_mul(seat.frame.q, [0.0, 1.0, 0.0, 0.0]))  # 180 deg about x: z -> -z
+        if seat.limits:
+            seat.limits = {"min": -seat.limits["max"], "max": -seat.limits["min"]}
 
 
 def joints_for_model(seats: list[Seat]) -> list[dict]:

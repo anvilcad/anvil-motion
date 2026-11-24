@@ -51,7 +51,8 @@ def load(spec: dict, options: dict | None = None) -> Assembly:
     poses = {i["id"]: Pose.from_dict(i.get("pose")) for i in insts}
     faces = {i["id"]: i.get("faces") or [] for i in insts}
     grounded = [i["id"] for i in insts if i.get("grounded")] or ([insts[0]["id"]] if insts else [])
-    seats, notes = recognise(poses, faces, grounded)
+    coms = {i["id"]: poses[i["id"]].apply(i.get("com", [0, 0, 0])) for i in insts}
+    seats, notes = recognise(poses, faces, grounded, coms)
     model_spec = {"name": spec.get("name", "assembly"),
                   "instances": [{**i, "grounded": i["id"] in grounded} for i in insts],
                   "joints": joints_for_model(seats)}
