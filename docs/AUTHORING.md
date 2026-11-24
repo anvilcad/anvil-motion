@@ -154,6 +154,9 @@ servo demo does), or attach a second part.
 - **ESP32 cannot couple**; AVR and RP2040 boards can.
 - **A potentiometer needs VCC and GND wired as well as SIG**, or the firmware
   reads nothing.
+- **Serial sent before the sketch's `Serial.begin()` is lost**, as on real
+  hardware. Text sent at t = 0.001 s vanished; at 0.111 s it came back
+  upper-cased from an echo sketch.
 
 ## Checks and what to say about them
 
