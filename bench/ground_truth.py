@@ -95,8 +95,8 @@ def piston_time(travel=0.010):
     st = spec["studies"][1]
     st["time"]["end"] = "12 ms"
     r = run(spec, st)
-    t = np.array(r["series"]["x"]["t"])
-    x = np.array(r["series"]["x"]["v"])
+    t = np.array(r["series"]["xp"]["t"])
+    x = np.array(r["series"]["xp"]["v"])
     T = np.array(r["series"]["Tg"]["v"])
     k = int(np.argmax(x >= travel))
     k_ign = int(np.argmax(np.gradient(T, t)))

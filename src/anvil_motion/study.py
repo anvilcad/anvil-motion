@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 import sympy as sp
 from anvil_lang import expr as E
+from anvil_lang import system
 from anvil_lang import units as U
 
 # ---------------------------------------------------------------- provider symbols
@@ -48,32 +49,22 @@ def _pt(inst: str, coords: str | None) -> tuple[str, tuple[float, float, float] 
     return inst, v  # type: ignore[return-value]
 
 
-@dataclass
-class Input:
-    """One per-step value read from the mechanism, the coupled firmware or a reactor."""
-    name: str  # placeholder symbol
-    kind: str  # seat | point | pair | pin | reactor
-    fn: str
-    args: tuple
-    unit: str
-    label: str  # as written, for series and messages
+Input = system.Input  # one per-step value read from the mechanism, the firmware or a reactor
 
 
-class Provider:
+class Provider(system.Provider):
+    """Motion's symbols: seats, points, pairs of points, firmware pins and reactors."""
+
+    prefix = PREFIX
+
     def __init__(self, seats: dict[str, dict], instances: set[str], reactors: set[str]):
+        super().__init__()
         self.seats = seats
         self.instances = instances
         self.reactors = reactors
-        self.inputs: dict[str, Input] = {}
-        self._by_key: dict[tuple, str] = {}
 
     def _slot(self, kind, fn, args, unit, label) -> str:
-        key = (kind, fn, args)
-        if key not in self._by_key:
-            name = f"{PREFIX}{len(self._by_key)}"
-            self._by_key[key] = name
-            self.inputs[name] = Input(name, kind, fn, args, unit, label)
-        return self._by_key[key]
+        return self.slot(kind, fn, args, unit, label)
 
     def _inst(self, i: str, where: str) -> str:
         if i not in self.instances:
@@ -122,7 +113,6 @@ class Provider:
 # ---------------------------------------------------------------- compile
 
 APPLY_KINDS = ("torque", "force", "friction", "input")
-_MATH = {"Max": max, "Min": min, "Abs": abs, "sign": lambda x: (x > 0) - (x < 0)}
 
 
 @dataclass
@@ -184,117 +174,49 @@ def _unit_str(q) -> str:
 
 def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
                   overrides: dict | None = None) -> Compiled:
+    """anvil_lang.system compiles the language (parameters, constants, quantities, equations, units);
+    motion adds its provider, checks what each apply entry and reactor expression means for the
+    mechanism, and reads its own blocks (time, couple, checks, requirements, metrics)."""
     if study.get("kind", "motion") != "motion":
         raise E.StudyError(f"study {study.get('id')!r} is kind {study.get('kind')!r}, not motion")
-    warnings: list[str] = []
-    overrides = overrides or {}
     reactors = study.get("reactors", [])
     prov = Provider(seats, instances, {r["id"] for r in reactors})
-    symtab: dict[str, E.Sym] = {"t": E.Sym("t", "coord", "s")}
-    values: dict[str, float] = {}
-    pparams: dict = {}
 
-    # parameters, then constants (values in SI; units for the dimension check)
-    for name, p in (study.get("parameters") or {}).items():
-        v = overrides.get(name, p.get("value") if isinstance(p, dict) else p)
-        if isinstance(p, dict) and "unit" in p and not isinstance(v, str):
-            v = f"{v} {p['unit']}"
-        q = _si_q(v, pparams, f"parameter {name}")
-        pparams[name] = q
-        values[name] = float(q.magnitude)
-        symtab[name] = E.Sym(name, "parameter", _unit_str(q), value=values[name],
-                             source=p.get("source") if isinstance(p, dict) else None)
-    for c in study.get("constants") or []:
-        name = c["name"]
-        q = _si_q(overrides.get(name, c["value"]), pparams, f"constant {name}")
-        pparams[name] = q
-        values[name] = float(q.magnitude)
-        if not c.get("source"):
-            warnings.append(f"constant {name} has no source (section 4: every physical constant carries one)")
-        symtab[name] = E.Sym(name, "constant", _unit_str(q), value=values[name], source=c.get("source"))
-
-    qty = {q["name"]: q for q in study.get("quantities") or []}
-    for n, q in qty.items():
-        if q.get("kind", "scalar") != "scalar":
-            raise E.NotSupported(f"quantity {n}: motion studies take scalar quantities", where=f"quantity {n}")
-        symtab[n] = E.Sym(n, "scalar", str(U.quantity(f"1 {q.get('unit', '')}".strip()).to_base_units().units)
-                          if q.get("unit") else "")
-
-    def parse(text: str, where: str) -> E.Parsed:
-        p = E.parse(prov.rewrite(text, where), where)
-        for name, inp in prov.inputs.items():
-            if name not in symtab:
-                u = "" if not inp.unit else str(U.quantity(f"1 {inp.unit}").to_base_units().units)
-                symtab[name] = E.Sym(name, "scalar", u if u != "dimensionless" else "")
-        return p
-
-    def dims(e, where):
-        return E.check(e, symtab, where)
-
-    # equations
-    alg: dict[str, sp.Expr] = {}
-    odes: dict[str, sp.Expr] = {}
-    for eq in study.get("equations") or []:
-        w = f"equation {eq.get('id')}"
-        p = parse(eq["expr"], w)
-        if p.rhs is None:
-            raise E.StudyError(f"{w}: write it as 'name = expression' or 'dt(name) = expression'", where=w)
-        lhs = p.lhs
-        if isinstance(lhs, sp.Function) and type(lhs).__name__ == "dt" and isinstance(lhs.args[0], sp.Symbol):
-            n = lhs.args[0].name
-            target = odes
-        elif isinstance(lhs, sp.Symbol):
-            n = lhs.name
-            target = alg
-        else:
-            raise E.NotSupported(f"{w}: the left side must be a quantity or dt(quantity), got {lhs}", where=w)
-        if n not in qty:
-            raise E.StudyError(f"{w}: {n!r} is not a declared quantity", where=w)
-        if n in alg or n in odes:
-            raise E.StudyError(f"{w}: {n} has two equations", where=w)
-        dl, dr = dims(lhs, w), dims(p.rhs, w)
-        if dl.d != dr.d:
-            raise E.StudyError(f"{w}: left side is [{E.fmt_dim(dl.d)}] but right side is [{E.fmt_dim(dr.d)}]", where=w)
-        target[n] = p.rhs
-    missing = [n for n in qty if n not in alg and n not in odes]
-    if missing:
-        raise E.StudyError(f"quantities without an equation: {', '.join(missing)}")
-
-    # Order algebraic equations by dependency (states and inputs are known each step).
-    order: list[str] = []
-    temp: set[str] = set()
-
-    def visit(n: str, chain: list[str]):
-        if n in order:
-            return
-        if n in temp:
-            raise E.NotSupported("algebraic loop: " + " -> ".join(chain + [n]) +
-                                 "; make one of them a state (dt(...)) or solve it by hand", where=f"equation for {n}")
-        temp.add(n)
-        for s in alg[n].free_symbols:
-            if s.name in alg:
-                visit(s.name, chain + [n])
-        temp.discard(n)
-        order.append(n)
-
-    for n in alg:
-        visit(n, [])
-
-    # apply entries
-    applies: list[ApplyEntry] = []
-    app_exprs: list[sp.Expr] = []
-    want = {"torque": "N*m", "force": "N"}
+    # Every apply value and reactor expression goes to the System as an "extra": one fused function.
+    extras: list[tuple[str, str]] = []
+    plan: list[tuple[str, dict, str]] = []  # (what, the entry, where)
     for k, a in enumerate(study.get("apply") or []):
         w = f"apply[{k}]"
         kind = next((x for x in APPLY_KINDS if x in a), None)
         if kind is None:
             raise E.StudyError(f"{w}: needs one of {', '.join(APPLY_KINDS)}", where=w)
-        p = parse(str(a[kind]), w)
-        e = p.lhs if p.rhs is None else None
-        if e is None:
+        if re.search(r"(?<![<>=!])=(?!=)", str(a[kind])):
             raise E.StudyError(f"{w}: an apply value is an expression, not an equation", where=w)
-        d = dims(e, w)
-        entry = ApplyEntry(kind, len(app_exprs), label=f"{kind}: {a[kind]}")
+        extras.append((f"{kind}: {a[kind]}", str(a[kind])))
+        plan.append(("apply", a, w))
+    for r in reactors:
+        if "volume" not in r:
+            raise E.StudyError(f"reactor {r.get('id')}: needs volume (an expression in m^3)", where=f"reactor {r.get('id')}")
+        for key in ("volume", "heat_loss"):
+            if key in r:
+                w = f"reactor {r['id']}.{key}"
+                if re.search(r"(?<![<>=!])=(?!=)", str(r[key])):
+                    raise E.StudyError(f"{w}: an expression, not an equation", where=w)
+                extras.append((w, str(r[key])))
+                plan.append((f"reactor_{key}", r, w))
+
+    sysm = system.compile(study, prov, overrides, extras)
+
+    applies: list[ApplyEntry] = []
+    for k, ((what, a, w), d) in enumerate(zip(plan, sysm.extra_dims)):
+        if what.startswith("reactor_"):
+            unit = "m**3" if what == "reactor_volume" else "W"
+            if d != U.dim(unit):
+                raise E.StudyError(f"{w}: expected [{E.fmt_dim(U.dim(unit))}], got [{E.fmt_dim(d)}]", where=w)
+            applies.append(ApplyEntry(what, k, on=a["id"], label=w))
+            continue
+        kind = next(x for x in APPLY_KINDS if x in a)
+        entry = ApplyEntry(kind, k, label=f"{kind}: {a[kind]}")
         if kind == "input":
             entry.to = a.get("to")
             if not entry.to or "part" not in entry.to or "control" not in entry.to:
@@ -302,11 +224,13 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
         elif "between" in a:
             if kind != "force":
                 raise E.StudyError(f"{w}: 'between' takes a force", where=w)
+            if d != U.dim("N"):
+                raise E.StudyError(f"{w}: force is [{E.fmt_dim(d)}], expected newtons", where=w)
             pts = []
-            for s in a["between"]:
-                m = re.fullmatch(_POINT, s.strip())
+            for s_ in a["between"]:
+                m = re.fullmatch(_POINT, s_.strip())
                 if not m:
-                    raise E.StudyError(f"{w}: {s!r} is not instance or instance@[x,y,z]", where=w)
+                    raise E.StudyError(f"{w}: {s_!r} is not instance or instance@[x,y,z]", where=w)
                 pts.append(_pt(prov._inst(m.group(1), w), m.group(2)))
             entry.kind, entry.between = "force_between", tuple(pts)
         else:
@@ -317,7 +241,7 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
             entry.on = sid
             if kind == "friction":
                 kind_dim = "N*m" if sk in ("hinge", "ball") else "N"
-                if sk == "cylindrical" and d.d == U.dim("N*m"):
+                if sk == "cylindrical" and d == U.dim("N*m"):
                     kind_dim = "N*m"  # rotation; newtons go to the slide
                 entry.to = {"dof": "rot" if kind_dim == "N*m" else "trans"}
             elif kind == "torque":
@@ -329,67 +253,14 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
                     raise E.StudyError(f"{w}: a force on a seat needs a slider or cylindrical seat; {sid} is {sk}. "
                                        "For a force between two points use 'between'", where=w)
                 kind_dim = "N"
-            if d.d != U.dim(kind_dim):
+            if d != U.dim(kind_dim):
                 raise E.StudyError(f"{w}: a {kind} on a {sk} seat is [{E.fmt_dim(U.dim(kind_dim))}], "
-                                   f"got [{E.fmt_dim(d.d)}]", where=w)
-        if kind in want and entry.kind == "force_between" and d.d != U.dim("N"):
-            raise E.StudyError(f"{w}: force is [{E.fmt_dim(d.d)}], expected newtons", where=w)
+                                   f"got [{E.fmt_dim(d)}]", where=w)
         applies.append(entry)
-        app_exprs.append(e)
-
-    for r in reactors:
-        for key, unit in (("volume", "m**3"), ("heat_loss", "W")):
-            if key not in r:
-                if key == "volume":
-                    raise E.StudyError(f"reactor {r.get('id')}: needs volume (an expression in m^3)", where=f"reactor {r.get('id')}")
-                continue
-            w = f"reactor {r['id']}.{key}"
-            p = parse(str(r[key]), w)
-            if p.rhs is not None:
-                raise E.StudyError(f"{w}: an expression, not an equation", where=w)
-            d = dims(p.lhs, w)
-            if d.d != U.dim(unit):
-                raise E.StudyError(f"{w}: expected [{E.fmt_dim(U.dim(unit))}], got [{E.fmt_dim(d.d)}]", where=w)
-            applies.append(ApplyEntry(f"reactor_{key}", len(app_exprs), on=r["id"], label=w))
-            app_exprs.append(p.lhs)
-
-    y_names = list(odes)
-    y0, y_units = [], []
-    for n in y_names:
-        init = qty[n].get("initial")
-        if init is None:
-            raise E.StudyError(f"quantity {n} is a state (dt({n}) = ...) and needs an initial value", where=f"quantity {n}")
-        q = _si_q(init, pparams, f"quantity {n}.initial")
-        if q.dimensionality != symtab[n].dim:
-            raise E.StudyError(f"quantity {n}: initial value is [{E.fmt_dim(q.dimensionality)}] but the quantity is "
-                               f"[{E.fmt_dim(symtab[n].dim)}]", where=f"quantity {n}")
-        y0.append(float(q.magnitude))
-        y_units.append(qty[n].get("unit", ""))
-
-    # One function: substitute constants, then the algebraic chain, CSE'd and lambdified with math.
-    T = sp.Symbol("t")
-    ys = [sp.Symbol(n) for n in y_names]
-    inputs = list(prov.inputs.values())
-    us = [sp.Symbol(i.name) for i in inputs]
-    const = {sp.Symbol(k): sp.Float(v) for k, v in values.items()}
-    outs = [alg[n].xreplace(const) for n in order]
-    rep = {}
-    for n, e in zip(order, outs):
-        rep[sp.Symbol(n)] = e.xreplace(rep)
-    alg_e = [rep[sp.Symbol(n)] for n in order]
-    ode_e = [odes[n].xreplace(const).xreplace(rep) for n in y_names]
-    app_e = [e.xreplace(const).xreplace(rep) for e in app_exprs]
-    allx = alg_e + ode_e + app_e
-    left = set().union(*[e.free_symbols for e in allx]) if allx else set()
-    unknown = sorted(s.name for s in left if s not in set(ys) | set(us) | {T})
-    if unknown:
-        raise E.StudyError("symbols resolve nowhere: " + ", ".join(unknown) +
-                           " (not a quantity, parameter, constant or motion symbol)")
-    fn = sp.lambdify([T, ys, us], allx, modules=[_MATH, "math"], cse=True)
 
     tb = study.get("time") or {}
-    t_end = float(_si_q(tb.get("end", "5 s"), pparams, "time.end").magnitude)
-    dt = float(_si_q(tb.get("dt", "1 ms"), pparams, "time.dt").magnitude)
+    t_end = float(_si_q(tb.get("end", "5 s"), sysm.pparams, "time.end").magnitude)
+    dt = float(_si_q(tb.get("dt", "1 ms"), sysm.pparams, "time.dt").magnitude)
     if not (1e-5 <= dt <= 0.01):
         raise E.StudyError(f"time.dt = {dt} s; use 10 us .. 10 ms", where="time")
     mets = []
@@ -400,9 +271,10 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
     for k, r in enumerate(study.get("requirements") or []):
         reqs.append({"name": r.get("name", f"requirement {k}"), "expr": prov.rewrite(r["expr"], f"requirement {k}"),
                      "text": r["expr"]})
-    return Compiled(y_names, y0, y_units, order, [qty[n].get("unit", "") for n in order], inputs, fn, applies,
-                    reactors, reqs, list(study.get("checks") or ["units", "energy_balance"]), t_end, dt,
-                    study.get("couple"), values, warnings, mets, symtab)
+    # the System's fn returns extras after the algebraic values and derivatives, as motion's always did
+    return Compiled(sysm.y_names, sysm.y0, sysm.y_units, sysm.alg_names, sysm.alg_units, list(sysm.inputs), sysm.fn,
+                    applies, reactors, reqs, list(study.get("checks") or ["units", "energy_balance"]), t_end, dt,
+                    study.get("couple"), sysm.values, sysm.warnings, mets, sysm.symtab)
 
 
 def rk4(c: Compiled, t: float, y: list[float], u: list[float], h: float) -> list[float]:
@@ -447,37 +319,4 @@ def eval_metric(text: str, arrays: dict[str, Any]) -> float:
     return float(detail.split(" > ")[0])
 
 
-def eval_requirement(text: str, arrays: dict[str, Any]) -> tuple[bool, str]:
-    """Section 36 semantics: single-argument max()/min() range over every saved step.
-
-    `text` is the provider-rewritten requirement; `arrays` maps symbol names (quantities,
-    placeholders, parameters) to per-step arrays or scalars. Parsed with sympy, never eval'd.
-    """
-    import numpy as np
-    from sympy.parsing.sympy_parser import parse_expr, standard_transformations
-    t = re.sub(r"\b(max|min)\((?=[^(),]*(?:\([^()]*\)[^(),]*)*\))", lambda m: f"t{m.group(1)}_(", text)
-    m = re.split(r"(<=|>=|<|>)", t, maxsplit=1)
-    if len(m) != 3:
-        raise E.StudyError(f"requirement {text!r}: needs a comparison (<, <=, >, >=)")
-    lhs, op, rhs = m
-    fns = {"tmax_": sp.Function("tmax_"), "tmin_": sp.Function("tmin_"), "final": sp.Function("final"),
-           "max_t": sp.Function("tmax_"), "min_t": sp.Function("tmin_"), "abs": sp.Abs, "sqrt": sp.sqrt,
-           "exp": sp.exp, "pi": sp.pi, "max": sp.Max, "min": sp.Min}
-    mods = [{"tmax_": np.max, "tmin_": np.min, "final": lambda x: np.asarray(x)[-1] if np.ndim(x) else x, "Max": np.maximum, "Min": np.minimum}, "numpy"]
-    vals = []
-    for side in (lhs, rhs):
-        idents = set(re.findall(r"[A-Za-z_]\w*", side)) - set(fns)
-        missing = sorted(i for i in idents if i not in arrays)
-        if missing:
-            raise E.StudyError(f"requirement {text!r}: unknown symbols {', '.join(missing)}")
-        e = parse_expr(side, local_dict={**fns, **{i: sp.Symbol(i) for i in idents}},
-                       transformations=standard_transformations)
-        args = sorted(idents)
-        f = sp.lambdify([sp.Symbol(i) for i in args], e, modules=mods)
-        v = np.asarray(f(*[np.asarray(arrays[i], float) for i in args]), float)
-        if v.ndim:
-            raise E.StudyError(f"requirement {text!r}: {side.strip()} is a time series; wrap it in max() or min()")
-        vals.append(float(v))
-    a, b = vals
-    ok = {"<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op]
-    return ok, f"{a:.6g} {op} {b:.6g}: {'pass' if ok else 'fail'}"
+eval_requirement = system.eval_requirement  # moved to anvil-lang verbatim (step 2a)

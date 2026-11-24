@@ -169,7 +169,7 @@
      "unit": "N"
     },
     {
-     "name": "x",
+     "name": "xp",
      "kind": "scalar",
      "unit": "m"
     },
@@ -196,9 +196,9 @@
      "expr": "F = (gas.p - p_atm) * A"
     },
     {
-     "id": "x",
+     "id": "xp",
      "kind": "algebraic",
-     "expr": "x = pos(piston/cylinder)"
+     "expr": "xp = pos(piston/cylinder)"
     },
     {
      "id": "pg",
@@ -273,7 +273,7 @@
      "unit": "N"
     },
     {
-     "name": "x",
+     "name": "xp",
      "kind": "scalar",
      "unit": "m"
     },
@@ -305,9 +305,9 @@
      "expr": "F = (gas.p - p_atm) * A"
     },
     {
-     "id": "x",
+     "id": "xp",
      "kind": "algebraic",
-     "expr": "x = pos(piston/cylinder)"
+     "expr": "xp = pos(piston/cylinder)"
     },
     {
      "id": "pg",

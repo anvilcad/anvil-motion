@@ -47,12 +47,12 @@ def spec():
             "reactors": [{"id": "gas", "mechanism": "gri30.yaml",
                           "initial": {"composition": comp, "T": T0, "p": "1 atm"},
                           "volume": "A * (h0 + pos(piston/cylinder))"}],
-            "quantities": [{"name": "F", "kind": "scalar", "unit": "N"}, {"name": "x", "kind": "scalar", "unit": "m"},
+            "quantities": [{"name": "F", "kind": "scalar", "unit": "N"}, {"name": "xp", "kind": "scalar", "unit": "m"},
                            {"name": "pg", "kind": "scalar", "unit": "Pa"}, {"name": "Tg", "kind": "scalar", "unit": "K"},
                            {"name": "Vg", "kind": "scalar", "unit": "m^3"}],
             "equations": [
                 {"id": "push", "kind": "algebraic", "expr": "F = (gas.p - p_atm) * A"},
-                {"id": "x", "kind": "algebraic", "expr": "x = pos(piston/cylinder)"},
+                {"id": "xp", "kind": "algebraic", "expr": "xp = pos(piston/cylinder)"},  # not "x": a reserved coordinate
                 {"id": "pg", "kind": "algebraic", "expr": "pg = gas.p"},
                 {"id": "Tg", "kind": "algebraic", "expr": "Tg = gas.T"},
                 {"id": "Vg", "kind": "algebraic", "expr": "Vg = gas.V"},
