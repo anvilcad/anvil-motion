@@ -69,6 +69,16 @@ All on archserver (Ryzen 5 5600). Bogdan's laptop is untested.
 | `band_catapult.py`: an elastic-band catapult | a neo-Hookean band force between two points | band work 0.23592 J, equal to the closed-form integral |
 | `gas_piston.py`: methane-air autoignites under a piston | a Cantera reactor whose volume follows the piston | inert N2 matches Cantera's isentrope to 4 digits; dt/2 within 0.63 % |
 
+## Live control
+
+During Play the user can drive study controls (a throttle, a target angle) and
+the emulated board's parts (buttons, potentiometers, joysticks, switches,
+serial). Each input reaches the firmware at the next 5 ms exchange, and the
+result shows on screen in 14-36 ms (measured). The serial monitor, LEDs, a
+line trace of the sketch and watched globals stream back. Every input is
+recorded with its simulated time, so a run can be replayed exactly, or replayed
+against changed firmware with the same presses. CONTRACT section 55.
+
 ## Install
 
 ```

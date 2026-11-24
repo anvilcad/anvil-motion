@@ -29,6 +29,21 @@ section 51 (51.10 = as built).
 | M3: servo driven by firmware; stall flagged with numbers | Done: demo 1 settles within 0.0008°; a stall fails its requirement with numbers. |
 | M4: conditions, sweeps, Ask builds assemblies | Conditions and sweeps are live (CONTRACT 54; the SG90 boundary is 166.4 g against 165.9 g by hand). Ask: anvil-ba has the guide (docs/AUTHORING.md), three graded cases (docs/EVAL_CASES.md, bench/ground_truth.py) and MCP tools. Its prompt and eval are anvil-ba's. |
 
+## Live control (CONTRACT 55)
+
+Built and live:
+- study controls (`control("name")`);
+- board inputs, batched or single, plus serial;
+- `run.step`;
+- firmware outputs, the line trace and watched globals, relayed from circuits;
+- input timelines replayed by simulated time.
+
+Measured: 14 ms (a study control) and 18/36 ms (a pushbutton's serial line and
+the servo target) from the input to the screen. Demo: `examples/button_servo.py`;
+tests: `tests/test_interactive.py`, plus `tests/test_board_live.py` (needs
+circuitsd on 7880). The app's panel is anvil-19's, under way. Still open at
+circuits: serial into the UART, and human labels for inputs.
+
 ## Open, in priority order
 
 1. **Collision for unseated parts**: done (collision.py). Concave parts decompose
