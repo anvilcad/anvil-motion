@@ -43,17 +43,31 @@ The interface is CONTRACT.md section 51 in the anvil repo. The design record is
 
 ## Measured
 
+All on archserver (Ryzen 5 5600). Bogdan's laptop is untested.
+
 | What | Result | Bar |
 |---|---|---|
 | Pendulum period (MuJoCo, 5°, 1 ms) | +0.046 % against 2π√(L/g) | 1 % |
 | Four-bar rocker against Freudenstein, 3 s free spin | 0.017° worst | 0.5° |
 | Recognised pin-in-hole, period | +0.008 % | |
 | Journal friction decay per cycle | -0.09 % against 4μr/d | |
-| 20 parts, no firmware | 64-101x real time | 1x |
 | Drag, four-bar, per call | 1.2-21 ms | 30 ms |
-| place.preview, two parts | well under 30 ms (the test asserts it) | 30 ms |
+| place.preview, live over WebSocket | 2.2 ms | 30 ms |
+| run.start to first frame, live | 129 ms | 1 s |
+| 20 parts, no firmware | 6.7x real time (with 10 servo studies) | 1x |
+| 20 parts, firmware one-way (10 servos on one Uno) | 1.84x | 1x |
+| 20 parts, firmware two-way at 1 ms lockstep | **0.88x (fails)** | 1x |
+| 20 parts, firmware two-way at 5 ms exchange (default) | 1.32x | 1x |
 | Energy balance, PD servo / Coulomb / free swing | 0.000 % / 0.24 % / 0.26 % | 1 % |
-| Python cost of the run loop | 22-58 µs per 1 ms step | |
+
+### The four demos (examples/)
+
+| Demo | The force is a study of | Checked against |
+|---|---|---|
+| `servo_firmware.py`: SG90 arm driven by a real `Servo.write` sketch in the circuits emulator | a pulse→angle map, a PD and the DC-motor envelope τs(±1 − ω/ωf) | settles 0.0008° from target; energy 0.001 % |
+| `motor_launch.py`: a Core Hex flings a ball off a paddle | a motor curve with its short-brake | landing point 1.1 mm from the analytic parabola after 0.7 m |
+| `band_catapult.py`: an elastic-band catapult | a neo-Hookean band force between two points | band work 0.23592 J, equal to the closed-form integral |
+| `gas_piston.py`: methane-air autoignites under a piston | a Cantera reactor whose volume follows the piston | inert N2 matches Cantera's isentrope to 4 digits; dt/2 within 0.63 % |
 
 ## Install
 
@@ -85,17 +99,25 @@ anvil-motion run examples/servo-arm.json --study hold # one run: checks and requ
 - **Contact between unseated parts uses convex hulls** of the meshes MuJoCo is
   given. A concave part (a bracket, a cup) collides as its hull. Cached CoACD
   decomposition, measured in AB.md, is not wired into the service yet.
+- **Impacts penetrate during the step they happen in.** A part landing at
+  6 m/s travels 6 mm per 1 ms step before its first contact exists; peak depth
+  is 4.3 mm at 1 ms and 0.55 mm at 0.25 ms. The penetration check fails only on
+  depth held for 20 ms, and reports the impact peak (pair and time) as info.
+- **Two-way firmware coupling is sampled.** Inputs to the firmware (pots,
+  switches) are held for `couple.exchange` (default 5 ms). 1 ms lockstep is
+  exact but runs at 0.88x on 20 parts. `exchange_convergence` says in numbers
+  when the hold matters: 2.3 % in a bang-bang loop.
+- **Chemistry is slow.** The gas piston needs 0.05 ms steps to converge (1 ms
+  overstates the kick 3.6x, because the charge burns at frozen volume) and runs
+  at 0.05x real time: about 0.9 ms of Cantera per step.
 - **Loops closed by slider, cylindrical or planar seats are not supported.**
   Default friction is not applied at a seat that closes a loop; the run says so.
-- **Study symbols are scalars.** `pos(instance)` as a vector is not available;
-  use `pos_x/pos_y/pos_z`.
-- **The study compiler is interim.** It waits for anvil-lang's System (step 2).
-  `clamp()` and `sign()` arrive with it; until then write `max(lo, min(hi, x))`.
+- **Study symbols are scalars.** `pos(instance)` as a vector, and a point force
+  `{"force": vec, "at": ...}`, are not available yet; use `pos_x/pos_y/pos_z`.
+- **The study compiler is interim.** It waits for anvil-lang's compiled System
+  (step 2).
 - **Surface conditions are placeholders** (`verified: false`) until cited
-  `kind: surface` records exist in the materials DB.
+  `kind: surface` records exist in the materials DB (anvil-f8 is researching them).
+- **The SG90 record is `verified: false`.** Listings disagree (1.2-1.8 kgf·cm), and
+  the primary sheet has not been read here.
 - **ESP32 boards cannot couple** (they cannot lockstep). AVR and RP2040 can.
-- **Firmware coupling costs about 0.86 ms of round trip per 1 ms step**
-  (anvil-circuits' measurement), so coupled runs are at most about 1.1x real time.
-- **The engine path** (`assembly.load {engine}`) needs the engine's 51.2 methods
-  (assembly.get, part.mass_properties, geometry.faces). Until they ship it fails
-  with a named not_supported error; the spec path works today.

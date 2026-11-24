@@ -209,12 +209,21 @@ class Service:
         return {"issues": [{"severity": "warn", "message": w} for w in c.warnings], "series": c.series()}
 
     async def run_start(self, study: Any = None, overrides: dict | None = None, realtime: bool = True,
-                        duration: float | None = None) -> dict:
+                        duration: float | None = None, couple: dict | None = None, time: dict | None = None) -> dict:
+        """couple/time merge into the study's own blocks for this run only; a check's remedy
+        (checks[].remedy.run_start) is exactly such a set of parameters."""
+        if couple or time:
+            st0 = self._study(study)
+            if st0 is None:
+                raise RpcError("validation", "couple/time overrides need a study")
+            study = {**st0, **({"couple": {**(st0.get("couple") or {}), **couple}} if couple else {}),
+                     **({"time": {**(st0.get("time") or {}), **time}} if time else {})}
         sess = self.s
         asm = self.need()
         st = self._study(study)
         c = self._compile(st, overrides) if st else None
-        run_id = f"r{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
+        import time as _time
+        run_id = f"r{_time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
         built = await asyncio.to_thread(load, asm.spec)  # a run mutates the model (friction bounds, dt): own copy
 
         async def notify(method: str, params: dict) -> None:

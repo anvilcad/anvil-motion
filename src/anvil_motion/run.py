@@ -649,8 +649,13 @@ class Run:
                     checks.append({"name": "time_convergence", "status": "error",
                                    "detail": f"the dt/2 rerun failed: {(fine.get('error') or {}).get('message')}"})
                 else:
-                  checks.append(_compare("time_convergence", series, fine.get("series", {}), keys, t_end,
-                                       f"rerun at dt/2 = {dt / 2 * 1e3:g} ms", time.perf_counter() - t0c))
+                  ch = _compare("time_convergence", series, fine.get("series", {}), keys, t_end,
+                                f"rerun at dt/2 = {dt / 2 * 1e3:g} ms", time.perf_counter() - t0c)
+                  if ch["status"] == "fail":
+                      ch["remedy"] = {"label": f"The time step matters here. Re-run at {dt / 2 * 1e3:g} ms "
+                                               f"(about twice as slow)?",
+                                      "run_start": {"time": {"dt": f"{dt / 2 * 1e3:g} ms"}}}
+                  checks.append(ch)
             if link and not one_way and n_ex > 1 and c.couple.get("exchange_check", True):
                 t_w = min(0.5, t_end)
                 t0c = time.perf_counter()
@@ -660,9 +665,16 @@ class Run:
                     checks.append({"name": "exchange_convergence", "status": "error",
                                    "detail": f"the lockstep rerun failed: {(lock.get('error') or {}).get('message')}"})
                 else:
-                  checks.append(_compare("exchange_convergence", series, lock.get("series", {}), keys, t_w,
-                                       f"first {t_w:g} s rerun with inputs exchanged every step instead of every "
-                                       f"{n_ex * dt * 1e3:g} ms", time.perf_counter() - t0c))
+                  ch = _compare("exchange_convergence", series, lock.get("series", {}), keys, t_w,
+                                f"first {t_w:g} s rerun with inputs exchanged every step instead of every "
+                                f"{n_ex * dt * 1e3:g} ms", time.perf_counter() - t0c)
+                  if ch["status"] == "fail":
+                      rtf_lock = t_w / max(lock.get("wall_s", 0.0), 1e-9)
+                      ch["remedy"] = {"label": f"Sensor timing matters here ({ch['detail'].split('difference ')[1].split(' (')[0]} "
+                                               f"difference). Re-run with exact {dt * 1e3:g} ms exchange? "
+                                               f"{'Slower' if rtf_lock < 1 else 'Faster'} than real time ({rtf_lock:.2f}x measured).",
+                                      "run_start": {"couple": {"exchange": f"{dt * 1e3:g} ms"}}}
+                  checks.append(ch)
             if any(ch["status"] == "fail" for ch in checks[-2:] if ch["name"].endswith("convergence")):
                 status = "failed_checks"
         reqs = []
