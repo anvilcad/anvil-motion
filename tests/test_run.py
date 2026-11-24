@@ -83,3 +83,16 @@ def test_default_friction_decays_like_journal_bearing():
     assert any("Coulomb friction mu = 0.3" in n for n in res["notes"]), res["notes"]
     eb = next(c for c in res["checks"] if c["name"] == "energy_balance")
     assert eb["status"] == "pass", eb
+
+
+def test_friction_from_a_static_only_record():
+    """A face condition that names a record with only mu_static (greased brass on steel, 0.19)."""
+    import pytest
+    from anvil_motion.surfaces import surfaces_list
+    if not any(r["id"] == "brass-on-steel-greased" for r in surfaces_list()):
+        pytest.skip("materials DB without anvil-lang 959c969's friction records")
+    spec = arm_spec()
+    spec["surfaces"] = [{"instance": "arm", "face": "pin", "record": "brass-on-steel-greased"}]
+    res = run(load(spec), t_end=0.2)
+    note = next((n for n in res["notes"] if "Coulomb friction" in n), "")
+    assert "mu = 0.19" in note and "static coefficient used as kinetic" in note, res["notes"]

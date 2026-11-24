@@ -40,3 +40,22 @@ def surfaces_list() -> list[dict]:
     except Exception as e:  # the picker still works with placeholders
         out["_error"] = {"id": "_error", "label": "materials DB unavailable", "source": str(e), "verified": False}
     return list(out.values())
+
+
+def resolve(surfaces: list[dict]) -> list[dict]:
+    """Fill mu values into face conditions that name a record but carry no numbers (the engine's
+    assembly.surfaces holds record ids). Unknown ids are left as they are."""
+    recs = None
+    out = []
+    for e in surfaces or []:
+        e = dict(e)
+        if e.get("mu_kinetic") is None and e.get("mu_static") is None:
+            if recs is None:
+                recs = {r["id"]: r for r in surfaces_list()}
+            r = recs.get(e.get("record") or e.get("condition"))
+            if r:
+                e.setdefault("mu_kinetic", r.get("mu_kinetic"))
+                e.setdefault("mu_static", r.get("mu_static"))
+                e.setdefault("source", r.get("source"))
+        out.append(e)
+    return out

@@ -1034,19 +1034,33 @@ def _compare(name: str, main: dict, other: dict, keys: list[str], t_win: float, 
 
 
 def _seat_mu(seat: dict, surfaces: list[dict]) -> tuple[float | None, str]:
+    """The Coulomb mu for a seat from its faces' surface conditions. A greased or oiled face
+    lubricates the pair (the lowest such value wins); otherwise the highest dry value. A record
+    with only a static coefficient published is used as kinetic, and the source says so: kinetic
+    is usually lower, so this overstates friction rather than dropping it (anvil-lang 959c969
+    records, e.g. greased brass on steel, publish static only)."""
+    from .surfaces import resolve
     refs = {(f["instance"], f["face"]) for f in seat.get("faces", [])}
-    best = None
-    for s in surfaces:
-        if (s.get("instance"), s.get("face")) in refs and s.get("mu_kinetic") is not None:
-            mu = float(s["mu_kinetic"])
-            if best is None or mu > best[0]:
-                best = (mu, s.get("source") or s.get("record") or s.get("condition", "surface"))
-    # A greased face on one side lubricates the pair: the lowest condition wins.
-    lub = [float(s["mu_kinetic"]) for s in surfaces if (s.get("instance"), s.get("face")) in refs
-           and s.get("condition") in ("greased", "oiled") and s.get("mu_kinetic") is not None]
+    cands = []
+    for s_ in resolve(surfaces):
+        if (s_.get("instance"), s_.get("face")) not in refs:
+            continue
+        mu, note = s_.get("mu_kinetic"), ""
+        if mu is None and s_.get("mu_static") is not None:
+            mu, note = s_["mu_static"], " (static coefficient used as kinetic: no kinetic value published)"
+        if mu is None:
+            continue
+        src = (s_.get("source") or s_.get("record") or s_.get("condition") or "surface") + note
+        lub = str(s_.get("condition") or s_.get("record") or "").lower()
+        cands.append((float(mu), src, any(w in lub for w in ("grease", "oil", "lubric"))))
+    if not cands:
+        return None, ""
+    lub = [c for c in cands if c[2]]
     if lub:
-        return min(lub), "lubricated surface record"
-    return (best[0], best[1]) if best else (None, "")
+        mu, src, _ = min(lub, key=lambda c: c[0])
+        return mu, src
+    mu, src, _ = max(cands, key=lambda c: c[0])
+    return mu, src
 
 
 def write_run(dirpath: Path, result: dict) -> None:
