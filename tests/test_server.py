@@ -33,6 +33,17 @@ class Client:
                 return m
             self.notes.append(m)
 
+    async def wait_any(self, methods, timeout=20):
+        for m in self.notes:
+            if m.get("method") in methods:
+                self.notes.remove(m)
+                return m
+        while True:
+            m = json.loads(await asyncio.wait_for(self.ws.recv(), timeout))
+            if m.get("method") in methods:
+                return m
+            self.notes.append(m)
+
     async def wait(self, method, timeout=20):
         for m in self.notes:
             if m.get("method") == method:

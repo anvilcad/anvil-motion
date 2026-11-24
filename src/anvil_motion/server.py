@@ -54,6 +54,7 @@ class Session:
         self.runs_dir: Path | None = None
         self.engine: str | None = None
         self.studies: dict[str, dict] = {}
+        self.project: str | None = None
 
 
 class Service:
@@ -116,6 +117,7 @@ class Service:
             except EngineError as e:
                 raise RpcError(e.kind, str(e)) from e
             sess.engine = engine or "ws://127.0.0.1:7878"
+            sess.project = project
             if proj_path and runs_dir is None:
                 pp = Path(proj_path)
                 runs_dir = str(pp.parent / ".anvil-motion" / pp.name.split(".")[0] / "runs")
@@ -135,6 +137,18 @@ class Service:
         sess.runs_dir = Path(runs_dir) if runs_dir else (self.runs_root / key if self.runs_root else None)
         return {"revision": asm.revision, "seats": asm.seats, "warnings": asm.warnings}
 
+    async def refresh(self, revision: int | None = None, always: bool = False) -> None:
+        """Engine sessions follow the project: the user moves parts in the engine (one history
+        entry each), so motion re-reads the assembly before a run, and whenever a call names a
+        newer revision than the one loaded. Without this a run used the assembly as it was at
+        load time: a pin snapped into its bore afterwards ran unseated and fell (anvil-19)."""
+        sess = self.s
+        if not sess.engine or sess.asm is None:
+            return
+        if not always and (revision is None or revision <= sess.asm.revision):
+            return
+        await self.assembly_load(engine=sess.engine, project=None, runs_dir=str(sess.runs_dir) if sess.runs_dir else None)
+
     def need(self) -> Assembly:
         if self.s.asm is None:
             raise RpcError("validation", "no assembly loaded: call assembly.load first")
@@ -151,6 +165,7 @@ class Service:
 
     async def place_preview(self, instance: str, pose: dict, revision: int | None = None) -> dict:
         t0 = time.perf_counter()
+        await self.refresh(revision)
         asm = self.need()
         insts = {i["id"]: i for i in asm.spec["instances"]}
         if instance not in insts:
@@ -174,6 +189,7 @@ class Service:
         return out
 
     async def drag(self, instance: str, target_pose: dict, revision: int | None = None, grab: list | None = None) -> dict:
+        await self.refresh(revision)
         asm = self.need()
         if instance not in asm.built.body_of:
             raise RpcError("validation", f"no instance {instance!r}")
@@ -219,6 +235,8 @@ class Service:
             study = {**st0, **({"couple": {**(st0.get("couple") or {}), **couple}} if couple else {}),
                      **({"time": {**(st0.get("time") or {}), **time}} if time else {})}
         sess = self.s
+        self.need()
+        await self.refresh(always=True)  # run what the project holds now, not what it held at load
         asm = self.need()
         st = self._study(study)
         c = self._compile(st, overrides) if st else None

@@ -1,0 +1,89 @@
+"""The production path, end to end: a real anvil engine (pinned commit), motiond in-process.
+
+anvil-19's repro: the app loads the assembly with the pin beside the block, snaps it into the
+bore and commits the pose to the ENGINE, then plays. Motion must run the committed assembly
+(seated pin resting on its head), not the one it loaded.
+
+Needs ANVIL_ENGINE_BIN (scripts/test-engine.sh prints it); skipped otherwise.
+"""
+import asyncio
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
+
+from anvil_motion.server import Service
+from test_server import Client
+
+ENGINE = os.environ.get("ANVIL_ENGINE_BIN")
+FIX = Path(__file__).resolve().parent / "fixtures" / "pin-block.anvil.json"
+pytestmark = pytest.mark.skipif(not ENGINE, reason="ANVIL_ENGINE_BIN not set (scripts/test-engine.sh)")
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def test_committed_snap_is_what_runs(tmp_path):
+    proj = tmp_path / "pin-block.anvil.json"
+    shutil.copy(FIX, proj)
+    eport = free_port()
+    eng = subprocess.Popen([ENGINE, "serve", "--port", str(eport), "--project", str(proj)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", eport), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.2)
+        eurl = f"ws://127.0.0.1:{eport}"
+
+        async def main():
+            svc = Service(None, tmp_path / "runs")
+            mport = free_port()
+            async with serve(svc.connection, "127.0.0.1", mport):
+                async with connect(f"ws://127.0.0.1:{mport}") as ws, connect(eurl) as es:
+                    c, e = Client(ws), Client(es)
+                    await c.call("motion.hello", client="test")
+                    r = (await c.call("assembly.load", engine=eurl))["result"]
+                    assert r["seats"] == []  # as saved: the pin sits beside the block
+                    pv = (await c.call("place.preview", instance="pin",
+                                       pose={"pos": [0.002, 0.001, -0.007], "quat": [1, 0, 0, 0]}))["result"]
+                    assert pv["snapped_pose"] is not None
+                    sp = pv["snapped_pose"]
+                    assert abs(sp["pos"][0]) < 1e-9 and abs(sp["pos"][2] + 0.010) < 1e-9, sp
+                    # the app commits the snapped pose to the engine, then plays
+                    assert "error" not in await e.call("assembly.instance_set_pose", id="pin", pose=sp)
+                    st = (await c.call("run.start", realtime=False, duration=0.5))["result"]
+                    frames = []
+                    while True:
+                        m = await c.wait_any(("motion.frame", "motion.done"))
+                        if m["method"] == "motion.done":
+                            done = m["params"]
+                            break
+                        frames.append(m["params"])
+                    checks = {x["name"]: x for x in done["checks"]}
+                    assert checks["free_parts"]["status"] == "pass", checks["free_parts"]
+                    assert checks["seat_kept"]["status"] == "pass", checks["seat_kept"]
+                    zs = [f["poses"]["pin"]["pos"][2] for f in frames if "pin" in f["poses"]]
+                    assert all(abs(z + 0.010) < 1e-4 for z in zs), (min(zs) if zs else None)
+                    res = (await c.call("run.result", run_id=st["run_id"]))["result"]
+                    print(f"\nengine path: seats {[s['id'] for s in (await c.call('seats.list'))['result']]}, "
+                          f"pin z range over {len(zs)} streamed frames: {min(zs, default=-0.01):.6f}..{max(zs, default=-0.01):.6f} m; "
+                          f"{checks['seat_kept']['detail']}")
+        asyncio.run(main())
+    finally:
+        eng.terminate()
+        eng.wait(10)

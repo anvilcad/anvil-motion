@@ -637,11 +637,13 @@ class Run:
             {"name": "impact_penetration", "status": "info",
              "detail": f"peak contact depth {pen * 1e3:.3f} mm" + (f", {pen_where}" if pen_where else "") +
                        " (an impact transient of discrete contact detection at this time step)"},
+            _free_parts_check(b, self.seats, rec_pose, insts),
             ({"name": "seat_kept", "status": "fail" if lost else "pass",
               "detail": ("; ".join(f"{sid} came apart by t = {tl:.3f} s" for sid, tl in lost.items())
                          if lost else f"all {len(seat_pairs)} seats still engaged (checked every 0.1 s and at the end)")}
-             if kept_every else {"name": "seat_kept", "status": "not_run",
-                                 "detail": "no face data or no moving seats"}),
+             if kept_every else {"name": "seat_kept", "status": "fail" if (seat_pairs and not self.faces) else "info",
+                                 "detail": ("seats exist but the run has no face data to check them: report this"
+                                            if seat_pairs and not self.faces else "no moving seats to check")}),
             {"name": "seat_limits", "status": "info",
              "detail": "; ".join(f"{sid} at its end stop for {n * dt:.3f} s" for sid, n in at_limit_steps.items()) or "no end stops reached"},
             {"name": "realtime", "status": "pass" if rtf_busy >= 1 else "fail",
@@ -710,6 +712,23 @@ class Run:
                 "duration_s": sim_t, "frames": len(rec_t), "dt": dt, "checks": checks, "checks_version": CHECKS_VERSION,
                 "requirements": reqs, "notes": notes, "series": series, "wall_s": wall,
                 "_poses": (insts, np.asarray(rec_pose, np.float32), np.asarray(rec_t, np.float32))}
+
+
+def _free_parts_check(b: Built, seats: list[dict], rec_pose, insts: list[str]) -> dict:
+    """Unseated parts are free bodies. Say so, with how far each moved: a part the user believes
+    is mounted but that motion did not seat falls, and no other check would notice."""
+    if not b.free:
+        return {"name": "free_parts", "status": "pass", "detail": "every part is seated or grounded"}
+    moved = []
+    for i in b.free:
+        k = insts.index(i)
+        if len(rec_pose):
+            p = np.asarray(rec_pose)[:, 7 * k:7 * k + 3]
+            moved.append(f"{i} moved {1e3 * float(np.max(np.linalg.norm(p - p[0], axis=1))):.1f} mm")
+        else:
+            moved.append(i)
+    return {"name": "free_parts", "status": "warn",
+            "detail": "not seated in anything, so free bodies (contact only): " + "; ".join(moved)}
 
 
 def _seat_probe(d, built: Built, faces: dict, pairs: dict, lost: dict, t: float) -> None:

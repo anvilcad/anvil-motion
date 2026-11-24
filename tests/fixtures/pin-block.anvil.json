@@ -1,0 +1,134 @@
+{
+  "contract_version": 0,
+  "name": "pin-block",
+  "parameters": {},
+  "parts": [
+    {
+      "id": "block",
+      "material": "al-6061-t6",
+      "features": [
+        {
+          "op": "sketch",
+          "plane": "XY",
+          "shapes": [
+            {
+              "type": "rect",
+              "c": [
+                "0 mm",
+                "0 mm"
+              ],
+              "w": "40 mm",
+              "h": "40 mm"
+            }
+          ],
+          "id": "s1"
+        },
+        {
+          "op": "extrude",
+          "sketch": "s1",
+          "distance": "20 mm",
+          "id": "e1"
+        },
+        {
+          "op": "hole",
+          "on": "e1.top",
+          "d": "10 mm",
+          "through": true,
+          "id": "h1"
+        }
+      ]
+    },
+    {
+      "id": "pin",
+      "material": "steel-304",
+      "features": [
+        {
+          "op": "sketch",
+          "plane": "XY",
+          "shapes": [
+            {
+              "type": "circle",
+              "c": [
+                "0 mm",
+                "0 mm"
+              ],
+              "r": "4.95 mm"
+            }
+          ],
+          "id": "s1"
+        },
+        {
+          "op": "extrude",
+          "sketch": "s1",
+          "distance": "30 mm",
+          "id": "e1"
+        },
+        {
+          "op": "sketch",
+          "plane": "e1.top",
+          "shapes": [
+            {
+              "type": "circle",
+              "c": [
+                "0 mm",
+                "0 mm"
+              ],
+              "r": "8 mm"
+            }
+          ],
+          "id": "s2"
+        },
+        {
+          "op": "extrude",
+          "sketch": "s2",
+          "distance": "3 mm",
+          "id": "e2"
+        }
+      ]
+    }
+  ],
+  "regions": {},
+  "studies": [],
+  "assembly": {
+    "revision": 2,
+    "instances": [
+      {
+        "id": "block",
+        "part": "block",
+        "pose": {
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "grounded": true
+      },
+      {
+        "id": "pin",
+        "part": "pin",
+        "pose": {
+          "pos": [
+            0.04,
+            0.0,
+            -0.01
+          ],
+          "quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "grounded": false
+      }
+    ],
+    "surfaces": []
+  }
+}
