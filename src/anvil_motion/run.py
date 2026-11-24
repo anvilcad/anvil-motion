@@ -395,6 +395,10 @@ class Run:
         W_app = W_con = W_pas = 0.0
         loop_gap = 0.0
         pen = 0.0
+        pen_where = ""
+        sustained = 0.0
+        from collections import deque
+        pen_win: deque = deque(maxlen=max(1, int(round(0.02 / dt))))
         at_limit_steps: dict[str, int] = {}
         limited = [j for j in range(m.njnt) if m.jnt_limited[j]]
         seat_of_j = {j: sid for sid, jm in b.joints.items() for j in jm.mj_joints}
@@ -481,8 +485,21 @@ class Run:
                     ty = d.efc_type[k]
                     if ty == mujoco.mjtConstraint.mjCNSTR_EQUALITY:
                         loop_gap = max(loop_gap, abs(float(d.efc_pos[k])))
+                pen_now = 0.0
                 for k in range(d.ncon):
-                    pen = max(pen, -float(d.contact[k].dist))
+                    if -float(d.contact[k].dist) > pen_now:
+                        pen_now = -float(d.contact[k].dist)
+                        kk = k
+                if pen_now > pen:
+                    pen = pen_now
+                    cg = d.contact[kk].geom
+                    pen_where = (f"{mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, int(m.geom_bodyid[cg[0]]))} / "
+                                 f"{mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, int(m.geom_bodyid[cg[1]]))} at t = {d.time:.3f} s")
+                # Sustained depth: the smallest depth over the last 20 ms. An impact spike (a ball travels
+                # 6 mm per 1 ms step at 6 m/s before its first contact exists) does not count; sinking does.
+                pen_win.append(pen_now)
+                if len(pen_win) == pen_win.maxlen:
+                    sustained = max(sustained, min(pen_win))
                 for j in limited:
                     q = d.qpos[m.jnt_qposadr[j]]
                     lo, hi = m.jnt_range[j]
@@ -535,8 +552,11 @@ class Run:
                        f"friction {W_con:.6g}, passive {W_pas:.6g}); residual {100 * abs(resid) / scale:.3f} % of the largest energy term"},
             {"name": "loop_gap", "status": "pass" if loop_gap <= 1e-4 else "fail",
              "detail": f"largest closure gap {loop_gap * 1e3:.4f} mm (limit 0.1 mm)"},
-            {"name": "penetration", "status": "pass" if pen <= 5e-4 else "fail",
-             "detail": f"deepest contact {pen * 1e3:.4f} mm (limit 0.5 mm)"},
+            {"name": "penetration", "status": "pass" if sustained <= 5e-4 else "fail",
+             "detail": f"deepest contact held for 20 ms: {sustained * 1e3:.4f} mm (limit 0.5 mm)"},
+            {"name": "impact_penetration", "status": "info",
+             "detail": f"peak contact depth {pen * 1e3:.3f} mm" + (f", {pen_where}" if pen_where else "") +
+                       " (an impact transient of discrete contact detection at this time step)"},
             {"name": "seat_limits", "status": "info",
              "detail": "; ".join(f"{sid} at its end stop for {n * dt:.3f} s" for sid, n in at_limit_steps.items()) or "no end stops reached"},
             {"name": "realtime", "status": "pass" if rtf_busy >= 1 else "fail",

@@ -44,7 +44,7 @@ _MJTYPE = {"hinge": mujoco.mjtJoint.mjJNT_HINGE, "slide": mujoco.mjtJoint.mjJNT_
            "ball": mujoco.mjtJoint.mjJNT_BALL, "free": mujoco.mjtJoint.mjJNT_FREE}
 # Distance between the two connect points that pin a loop-closing hinge's axis.
 _HINGE_SPAN = 0.05
-CONTACT_TIMECONST = 0.002  # s; at least 2*timestep for stability at 1 ms
+CONTACT_TIMECONST = 0.0  # s; 0 = 2*timestep, MuJoCo's stable minimum
 
 
 class AssemblyError(Exception):
@@ -179,7 +179,7 @@ def build(asm: dict, options: dict | None = None) -> Built:
             geom.density = 0
             geom.friction = np.array([float(inst.get("friction", 0.8)), 0.005, 0.0001])
             # Stiffer than MuJoCo's default 0.02 s: a 70 g ball landing at 3 m/s sank 2.3 mm with it.
-            geom.solref = np.array([CONTACT_TIMECONST, 1.0])
+            geom.solref = np.array([max(CONTACT_TIMECONST, 2 * spec.option.timestep), 1.0])
         bodies[inst_id] = b
         return b
 

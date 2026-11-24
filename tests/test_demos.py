@@ -43,3 +43,25 @@ def test_motor_launch_flight_matches_projectile():
     k1 = int(np.argmax((t > t[k0]) & (bz <= z_land + 1e-3)))
     print(f"\nrelease at t={t[k0]:.3f} s, v=({vx[k0]:.3f}, {vz[k0]:.3f}) m/s; landing x sim {bx[k1]:.4f} vs analytic {x_pred:.4f}")
     assert abs(bx[k1] - x_pred) < 0.005  # 5 mm over about a metre of flight
+
+
+def test_band_work_matches_neo_hookean_integral():
+    bc = importlib.import_module("band_catapult")
+    asm, res = run_spec(bc.spec(), "band")
+    assert res["status"] == "ok", res["checks"]
+    lam = np.array(res["series"]["lam"]["v"])
+    G, A0, L0 = 1.5e6 / 3, 3e-3 * 1.5e-3, 0.08
+
+    def U(l):  # stored energy per the neo-Hookean nominal stress, zero at l = 1
+        l = max(l, 1.0)
+        return G * A0 * L0 * (l * l / 2 + 1 / l - 1.5)
+
+    # Work the band did on the mechanism = drop in its stored energy (it pulls the points together).
+    W_analytic = U(lam[0]) - U(lam[-1])
+    F = np.array(res["series"]["F_band"]["v"])
+    L = np.array(res["series"]["L"]["v"])
+    W_run = -np.trapezoid(F, L)  # F pulls, L shrinks: positive work
+    print(f"\nband: stretch {lam[0]:.3f} -> {lam[-1]:.3f}, work analytic {W_analytic:.5f} J vs run {W_run:.5f} J")
+    assert abs(W_run / W_analytic - 1) < 0.002
+    v = np.hypot(np.array(res["series"]["bvx"]["v"]), np.array(res["series"]["bvz"]["v"]))
+    assert v.max() > 2.0
