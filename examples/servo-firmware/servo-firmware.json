@@ -263,7 +263,7 @@
     {
      "name": "tau_s",
      "value": "1.8 kgf*cm",
-     "source": "datasheet:sg90#stall_torque https://bit.nkust.edu.tw/~csshieh/teach/111A/mc/datasheet/SG90.pdf (TowerPro SG90 sheet: stall torque 1.8 kgf*cm at 4.8 V); also https://static.rapidonline.com/pdf/37-1330t.pdf"
+     "source": "datasheet:sg90#stall_torque https://static.rapidonline.com/pdf/37-1330t.pdf (Rapid Online 37-1330, 'Tower Pro SG90 Mini Servo', Version 1 October 2013; read 2026-11-24): \"Stall torque - 1.8kg/cm (4.8V)\""
     },
     {
      "name": "w_free",

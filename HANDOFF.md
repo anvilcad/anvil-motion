@@ -46,7 +46,7 @@ section 51 (51.10 = as built).
    and seats without data run frictionless, saying so.
 6. **Vector symbols and point forces** (`pos(i)` as a vector,
    `{"force": vec, "at": ...}`).
-7. **The SG90 record**: read the primary PDF, then set `verified` honestly.
+7. **The SG90 record** is verified against Rapid Online's sheet (read). TowerPro's own PDF mirror did not answer; retry it.
 
 ## Things that bit, so they don't again
 

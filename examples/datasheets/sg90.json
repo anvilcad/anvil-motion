@@ -1,12 +1,37 @@
 {
- "_doc": "TowerPro SG90 micro servo. Shape follows rev-vscode's constants.json: verified=true means quoted from the source after reading it; verified=false is a labelled value not yet confirmed from the primary sheet.",
- "stall_torque": {"value": "1.8 kgf*cm", "si": 0.1765, "unit": "N*m", "verified": false,
-   "source": "https://bit.nkust.edu.tw/~csshieh/teach/111A/mc/datasheet/SG90.pdf (TowerPro SG90 sheet: stall torque 1.8 kgf*cm at 4.8 V); also https://static.rapidonline.com/pdf/37-1330t.pdf",
-   "note": "Seen via search summaries, not yet read from the PDF here. Other listings give 1.2-1.5 kgf*cm at 4.8 V (e.g. https://thinkrobotics.com/products/sg90-9g-micro-servo-motor), so treat stall checks near the limit as uncertain by about 30 %."},
- "speed": {"value": "0.1 s/60deg", "si": 10.47, "unit": "rad/s", "verified": false,
-   "source": "same sheets: operating speed 0.1 s/60 degree at 4.8 V (no load)"},
- "dead_band": {"value": "10 us", "si": 1e-05, "unit": "s", "verified": false, "source": "same sheets: dead band width 10 us"},
- "pulse_map": {"value": "544 us -> 0 deg, 2400 us -> 180 deg", "verified": true,
-   "source": "Arduino Servo library defaults (MIN_PULSE_WIDTH 544, MAX_PULSE_WIDTH 2400), as the anvil-circuits emulator also maps them (runtime/src/sim.ts)"},
- "notSimulated": ["gear backlash", "rotor and gear inertia reflected to the output", "supply sag under stall current", "the servo's internal control law (a PD stands in for it)"]
+ "_doc": "TowerPro SG90 micro servo. Shape follows rev-vscode's constants.json: verified=true means quoted from a source that was read; verified=false is a labelled value not yet confirmed from the primary sheet.",
+ "stall_torque": {
+  "value": "1.8 kgf*cm",
+  "si": 0.1765,
+  "unit": "N*m",
+  "verified": true,
+  "source": "https://static.rapidonline.com/pdf/37-1330t.pdf (Rapid Online 37-1330, 'Tower Pro SG90 Mini Servo', Version 1 October 2013; read 2026-11-24): \"Stall torque - 1.8kg/cm (4.8V)\"",
+  "note": "A distributor's sheet quoting TowerPro's figure; the manufacturer's own PDF mirror (bit.nkust.edu.tw) did not answer. 'kg/cm' on the sheet means kgf*cm. Other listings give 1.2-1.6 kgf*cm at 4.8 V (e.g. https://thinkrobotics.com/products/sg90-9g-micro-servo-motor), so a stall verdict within about 30 % of the limit is uncertain."
+ },
+ "speed": {
+  "value": "0.1 s/60deg",
+  "si": 10.47,
+  "unit": "rad/s",
+  "verified": true,
+  "source": "https://static.rapidonline.com/pdf/37-1330t.pdf (Rapid Online 37-1330, 'Tower Pro SG90 Mini Servo', Version 1 October 2013; read 2026-11-24): \"Operating speed - 0.1s/60° (4.8V)\"",
+  "note": "no-load speed"
+ },
+ "dead_band": {
+  "value": "10 us",
+  "si": 1e-05,
+  "unit": "s",
+  "verified": true,
+  "source": "https://static.rapidonline.com/pdf/37-1330t.pdf (Rapid Online 37-1330, 'Tower Pro SG90 Mini Servo', Version 1 October 2013; read 2026-11-24): \"Dead band width - 10µs\""
+ },
+ "pulse_map": {
+  "value": "544 us -> 0 deg, 2400 us -> 180 deg",
+  "verified": true,
+  "source": "Arduino Servo library defaults (MIN_PULSE_WIDTH 544, MAX_PULSE_WIDTH 2400), as the anvil-circuits emulator also maps them (runtime/src/sim.ts)"
+ },
+ "notSimulated": [
+  "gear backlash",
+  "rotor and gear inertia reflected to the output",
+  "supply sag under stall current",
+  "the servo's internal control law (a PD stands in for it)"
+ ]
 }

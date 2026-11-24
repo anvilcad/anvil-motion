@@ -118,6 +118,7 @@ anvil-motion run examples/servo-arm.json --study hold # one run: checks and requ
   (step 2).
 - **Surface conditions are placeholders** (`verified: false`) until cited
   `kind: surface` records exist in the materials DB (anvil-f8 is researching them).
-- **The SG90 record is `verified: false`.** Listings disagree (1.2-1.8 kgf·cm), and
-  the primary sheet has not been read here.
+- **The SG90 rating comes from a distributor's sheet** (Rapid Online, read and
+  quoted: 1.8 kgf·cm, 0.1 s/60° at 4.8 V). Other listings say 1.2-1.6 kgf·cm, so
+  a stall verdict near the limit is uncertain by about 30 %.
 - **ESP32 boards cannot couple** (they cannot lockstep). AVR and RP2040 can.
