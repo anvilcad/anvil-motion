@@ -169,17 +169,21 @@ def build(asm: dict, options: dict | None = None) -> Built:
         b.fullinertia = np.array([I[0, 0], I[1, 1], I[2, 2], I[0, 1], I[0, 2], I[1, 2]])
         b.explicitinertial = True
         col = inst.get("collision")
-        if col and col.get("vertices"):
-            mesh = spec.add_mesh(name=f"{inst_id}__mesh")
-            mesh.uservert = np.asarray(col["vertices"], float).reshape(-1)
-            if col.get("triangles"):
-                mesh.userface = np.asarray(col["triangles"], int).reshape(-1)
-            geom = b.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh.name)
-            geom.mass = 0
-            geom.density = 0
-            geom.friction = np.array([float(inst.get("friction", 0.8)), 0.005, 0.0001])
-            # Stiffer than MuJoCo's default 0.02 s: a 70 g ball landing at 3 m/s sank 2.3 mm with it.
-            geom.solref = np.array([max(CONTACT_TIMECONST, 2 * spec.option.timestep), 1.0])
+        if col and (col.get("pieces") or col.get("vertices")):
+            # A concave part arrives as convex pieces (collision.py, CoACD); anything else is one mesh,
+            # which MuJoCo collides as its convex hull.
+            shapes = col.get("pieces") or [col]
+            for n, sh in enumerate(shapes):
+                mesh = spec.add_mesh(name=f"{inst_id}__mesh{n}")
+                mesh.uservert = np.asarray(sh["vertices"], float).reshape(-1)
+                if sh.get("triangles"):
+                    mesh.userface = np.asarray(sh["triangles"], int).reshape(-1)
+                geom = b.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh.name)
+                geom.mass = 0
+                geom.density = 0
+                geom.friction = np.array([float(inst.get("friction", 0.8)), 0.005, 0.0001])
+                # Stiffer than MuJoCo's default 0.02 s: a 70 g ball landing at 3 m/s sank 2.3 mm with it.
+                geom.solref = np.array([max(CONTACT_TIMECONST, 2 * spec.option.timestep), 1.0])
         bodies[inst_id] = b
         return b
 

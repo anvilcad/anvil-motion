@@ -21,44 +21,44 @@ source = { editable = "." }
 dependencies = [
     { name = "anvil-lang" },
     { name = "cantera" },
+    { name = "coacd" },
     { name = "mujoco" },
     { name = "numpy" },
     { name = "pint" },
     { name = "ruamel-yaml" },
     { name = "scipy" },
     { name = "sympy" },
+    { name = "trimesh" },
     { name = "websockets" },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "coacd" },
     { name = "manifold3d" },
     { name = "pytest" },
     { name = "pyyaml" },
-    { name = "trimesh" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "anvil-lang", git = "ssh://git@github.com/BogdanStamenovic/anvil-lang.git?rev=756b03a97233a79f7c41c15f7a2fb979369a8c61" },
     { name = "cantera", specifier = ">=3.2.0" },
+    { name = "coacd", specifier = ">=1.0.14" },
     { name = "mujoco", specifier = ">=4.0.1" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "pint", specifier = ">=0.26.2" },
     { name = "ruamel-yaml", specifier = ">=0.19.1" },
     { name = "scipy", specifier = ">=1.18.1" },
     { name = "sympy", specifier = ">=1.14.0" },
+    { name = "trimesh", specifier = ">=5.2.2" },
     { name = "websockets", specifier = ">=17.4" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "coacd", specifier = ">=1.0.14" },
     { name = "manifold3d", specifier = ">=3.5.5" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pyyaml", specifier = ">=6.0.4" },
-    { name = "trimesh", specifier = ">=5.2.2" },
 ]
 
 [[package]]

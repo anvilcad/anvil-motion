@@ -73,8 +73,12 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
             if pid not in parts:
                 mp = await call("part.mass_properties", part=pid)
                 faces = await call("geometry.faces", part=pid)
+                from .collision import from_tessellation
+                tess = await call("geometry.tessellate", part=pid)
+                col = from_tessellation(tess) if isinstance(tess, dict) else None
                 parts[pid] = {"mass": mp["mass"], "com": mp["com"], "inertia": mp["inertia"],
-                              "faces": normalise_faces(faces.get("faces", []) if isinstance(faces, dict) else faces)}
+                              "faces": normalise_faces(faces.get("faces", []) if isinstance(faces, dict) else faces),
+                              **({"collision": col} if col else {})}
         spec = {"name": (doc or {}).get("name", "assembly"), "revision": asm.get("revision", 0),
                 "instances": [{**{k: v for k, v in i.items()}, **parts[i["part"]]} for i in asm.get("instances", [])],
                 "surfaces": asm.get("surfaces", []),

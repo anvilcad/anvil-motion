@@ -62,6 +62,8 @@ class Service:
         self.default_spec = default_spec
         self.runs_root = runs_root
         self.cache: dict[str, Assembly] = {}
+        from .collision import Decomposer
+        self.decomposer = Decomposer()
         self.sessions: dict[ServerConnection, Session] = {}
         self.default = Session(None)
         self._cur: contextvars.ContextVar[Session] = contextvars.ContextVar("session", default=self.default)
@@ -128,6 +130,8 @@ class Service:
                 runs_dir = str(pp.parent / ".anvil-motion" / pp.name.split(".")[0] / "runs")
         if spec is None:
             raise RpcError("validation", "no assembly: pass spec, spec_file or engine")
+        sess.raw_spec = spec
+        spec, col_warnings = await self._collision(sess, spec)
         key = spec_hash(spec)
         asm = self.cache.get(key)
         if asm is None:
@@ -140,7 +144,24 @@ class Service:
         sess.dragger = Dragger(asm.built)
         sess.studies = {s["id"]: s for s in spec.get("studies", [])}
         sess.runs_dir = Path(runs_dir) if runs_dir else (self.runs_root / key if self.runs_root else None)
-        return {"revision": asm.revision, "seats": asm.seats, "warnings": asm.warnings}
+        return {"revision": asm.revision, "seats": asm.seats, "warnings": asm.warnings + col_warnings}
+
+    async def _collision(self, sess: Session, spec: dict) -> tuple[dict, list[str]]:
+        """Best collision shapes available now; concave parts decompose in the background and the
+        session hears assembly.collision_ready when their pieces are cached."""
+        import copy
+        from .collision import prepare
+        spec = copy.deepcopy(spec)
+        warnings, started = await asyncio.to_thread(prepare, spec, self.decomposer)
+        loop = asyncio.get_running_loop()
+        for inst, key, fut in started:
+            def done(f, inst=inst):
+                ok = f.exception() is None
+                loop.call_soon_threadsafe(asyncio.ensure_future, self.send(sess, "assembly.collision_ready", {
+                    "instances": [inst], "ok": ok, "detail": "decomposed; the next run uses the pieces" if ok
+                    else f"decomposition failed: {f.exception()}; it keeps colliding as its hull"}))
+            fut.add_done_callback(done)
+        return spec, warnings
 
     async def refresh(self, revision: int | None = None, always: bool = False) -> None:
         """Engine sessions follow the project: the user moves parts in the engine (one history
@@ -148,7 +169,15 @@ class Service:
         newer revision than the one loaded. Without this a run used the assembly as it was at
         load time: a pin snapped into its bore afterwards ran unseated and fell (anvil-19)."""
         sess = self.s
-        if not sess.engine or sess.asm is None:
+        if sess.asm is None:
+            return
+        if not sess.engine:
+            # spec sessions: only collision shapes can have changed (a decomposition landed)
+            if always and getattr(sess, "raw_spec", None) is not None:
+                spec, _ = await self._collision(sess, sess.raw_spec)
+                if spec_hash(spec) != spec_hash(sess.asm.spec):
+                    asm = await asyncio.to_thread(load, spec)
+                    sess.asm, sess.dragger = asm, Dragger(asm.built)
             return
         if not always and (revision is None or revision <= sess.asm.revision):
             return
