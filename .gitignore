@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 /runs/
 bench/.coacd-cache/
+bench/scene20-firmware/
