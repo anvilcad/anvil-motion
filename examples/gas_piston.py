@@ -36,7 +36,7 @@ def spec():
               "inertia": [[m_p * (3 * R * R + Lp * Lp) / 12, 0, 0], [0, m_p * (3 * R * R + Lp * Lp) / 12, 0], [0, 0, m_p * R * R / 2]],
               "faces": [cyl(R - 5e-5, -Lp / 2, Lp / 2, False, "skirt")]}
 
-    def study(sid, comp, T0, question, reqs, end="20 ms"):
+    def study(sid, comp, T0, question, reqs, end="20 ms", dt="0.05 ms"):
         return {
             "id": sid, "kind": "motion", "question": question,
             "constants": [

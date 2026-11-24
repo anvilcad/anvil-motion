@@ -224,7 +224,7 @@
    ],
    "time": {
     "end": "20 ms",
-    "dt": "0.05 ms"
+    "dt": "0.025 ms"
    },
    "checks": [
     "units",
