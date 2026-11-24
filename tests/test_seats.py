@@ -102,3 +102,10 @@ def test_snap_pin_into_bore():
 def test_no_snap_far_away():
     from anvil_motion.seats import snap
     assert snap("arm", Pose([0.05, 0, 0]), {"block": bore_block(), "arm": pin_arm()}, {"block": Pose()}) is None
+
+
+def test_engine_plane_format_is_normalised():
+    from anvil_motion.engine import normalise_faces
+    f = normalise_faces([{"ref": "p", "index": 3, "type": "plane", "origin": [0, 0, 0], "normal": [0, 0, 1],
+                          "x_dir": [1, 0, 0], "extent": [-1, -2, 1, 2]}])[0]
+    assert f["u"] == [1, 0, 0] and f["extent"] == [[-1, 1], [-2, 2]]

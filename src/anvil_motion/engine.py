@@ -10,6 +10,26 @@ import json
 from typing import Any
 
 
+def normalise_faces(faces: list[dict]) -> list[dict]:
+    """The engine's face records (CONTRACT 51.2 as built, anvil 2facf67) -> seats.py's shape.
+
+    Planes: x_dir -> u; extent [umin, vmin, umax, vmax] -> [[umin, umax], [vmin, vmax]].
+    """
+    out = []
+    for f in faces:
+        f = dict(f)
+        if f.get("type") == "plane":
+            if "u" not in f and "x_dir" in f:
+                f["u"] = f["x_dir"]
+            e = f.get("extent")
+            if isinstance(e, list) and len(e) == 4 and not isinstance(e[0], list):
+                f["extent"] = [[e[0], e[2]], [e[1], e[3]]]
+        if "ref" not in f and "index" in f:
+            f["ref"] = str(f["index"])
+        out.append(f)
+    return out
+
+
 class EngineError(Exception):
     def __init__(self, message: str, kind: str = "runtime"):
         super().__init__(message)
@@ -52,7 +72,7 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
                 mp = await call("part.mass_properties", part=pid)
                 faces = await call("geometry.faces", part=pid)
                 parts[pid] = {"mass": mp["mass"], "com": mp["com"], "inertia": mp["inertia"],
-                              "faces": faces.get("faces", faces) if isinstance(faces, dict) else faces}
+                              "faces": normalise_faces(faces.get("faces", []) if isinstance(faces, dict) else faces)}
         spec = {"name": (doc or {}).get("name", "assembly"), "revision": asm.get("revision", 0),
                 "instances": [{**{k: v for k, v in i.items()}, **parts[i["part"]]} for i in asm.get("instances", [])],
                 "surfaces": asm.get("surfaces", []),
