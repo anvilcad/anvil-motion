@@ -129,6 +129,42 @@ def apply_conditions(spec: dict, study: dict | None, conditions: list[dict]) -> 
     return spec, study, options
 
 
+def _axis_word(v) -> str:
+    v = [float(x) for x in v]
+    for name, e in (("x", (1, 0, 0)), ("y", (0, 1, 0)), ("z", (0, 0, 1))):
+        if all(abs(a - b) < 1e-9 for a, b in zip(v, e)):
+            return name
+        if all(abs(a + b) < 1e-9 for a, b in zip(v, e)):
+            return "-" + name
+    return "(" + ", ".join(f"{x:g}" for x in v) + ")"
+
+
+def label(c: dict, study: dict | None = None) -> str:
+    """A plain label for a condition or an axis: the request's own "label" if it gave one."""
+    if c.get("label"):
+        return str(c["label"])
+    k = c.get("kind")
+    if k == "parameter":
+        p = ((study or {}).get("parameters") or {}).get(c.get("name"), {})
+        return str(p.get("label") if isinstance(p, dict) and p.get("label") else c.get("name"))
+    if k == "constant":
+        return str(c.get("name"))
+    if k == "load":
+        at = c.get("at")
+        return f"load on {c.get('instance')}" + (f" at ({', '.join(f'{x:g}' for x in at)}) m" if at else "")
+    if k == "surface":
+        return f"surface of {c.get('instance')}"
+    if k == "gravity":
+        if "tilt" in c:
+            return f"tilt about {_axis_word((c['tilt'] or {}).get('axis', [1, 0, 0]))}"
+        return "gravity"
+    if k == "exchange":
+        return "firmware exchange interval"
+    if k == "time":
+        return "time step" if "dt" in c else "duration"
+    return str(k)
+
+
 def describe(c: dict) -> str:
     k = c.get("kind")
     if k in ("parameter", "constant"):
@@ -384,7 +420,7 @@ class Sweep:
                 if "unresolved" not in res:
                     res["value"] = fmt((a + b) / 2)
                 crossings.append(res)
-            self.boundaries.append({"requirement": name, "axis": describe(self.axes[0]), "flips": len(crossings),
+            self.boundaries.append({"requirement": name, "axis": label(self.axes[0], self.study), "flips": len(crossings),
                                     "crossings": crossings,
                                     "summary": _summary(name, seq, crossings)})
 
@@ -430,7 +466,8 @@ class Sweep:
                 q["inherits_from"] = sorted(set(inh))
             out_pts.append(q)
         return {"sweep_id": self.id, "status": self.status, "mode": self.mode,
-                "axes": [{"condition": describe(a), "values": [self._fmt_value(x) for x in v]}
+                "axes": [{"condition": describe(a), "label": label(a, self.study), "kind": a.get("kind"),
+                          "values": [self._fmt_value(x) for x in v]}
                          for a, v in zip(self.axes, self.values)],
                 "points": out_pts, "boundaries": self.boundaries}
 
