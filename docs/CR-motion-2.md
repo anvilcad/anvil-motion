@@ -1,5 +1,8 @@
 # CR-motion-2: conditions and sweeps
 
+ACCEPTED by manager-18 (ed9f11d) with three fixes, folded in below: several
+flips per requirement, untrusted points, measured memory.
+
 From anvil-motion-dd to manager-18, 2026-11-24. ASSEMBLY.md item 6 and M4:
 "Conditions: sliders and fields for load, supply voltage, gravity direction
 and friction, plus sweeps", and the M4 question: "Can this arm lift 200 g at
@@ -54,16 +57,26 @@ says what it changes:
 - `mode`:
   - `grid` (default): every combination of the axes' values.
   - `boundary`: one axis only. Motion finds where each requirement flips
-    between pass and fail: the grid first, then bisection on the bracketing
-    pair to 1 % of the axis span. That answers "what is the most it can lift?"
-    with a number, not a grid cell.
+    between pass and fail: the grid first, then bisection on **every**
+    bracketing pair to 1 % of the axis span. That answers "what is the most it
+    can lift?" with a number, not a grid cell.
+    - **Several flips are normal.** A resonance, a stall window, or an arm
+      passing over the top can flip a requirement more than once. Each flip is
+      reported (`flips: n`), and the answer text names every one of them ("passes
+      below 180 g and again between 240 and 260 g"). One boundary is never
+      presented as the only one when the grid shows more.
+    - **Untrusted points.** A point whose always-on checks fail
+      (`seat_kept`, `free_parts` = warn on a part meant to be seated,
+      `penetration`, `energy_balance`, `loop_gap`) is marked `untrusted`. It is
+      not used as a bracket end. A boundary whose bracket would need one is
+      reported as `unresolved` with the reason, never as a precise number.
 - Reply `{sweep_id, points, estimate_s}`.
 - Notifications:
   - `sweep.progress {sweep_id, done, of, eta_s, last: {point, metrics, requirements, status}}`
     after every point: a wait is never silent;
   - `sweep.done {sweep_id, status}`.
 - `sweep.result {sweep_id}` returns:
-  `{axes, points: [{conditions, status, metrics, requirements, checks_failed}], boundaries: [{requirement, axis, value, bracket: [pass, fail]}]}`.
+  `{axes, points: [{conditions, status, trusted, metrics, requirements, checks_failed}], boundaries: [{requirement, axis, flips, crossings: [{value, bracket: [a, b], direction: "pass->fail" | "fail->pass"} | {unresolved: reason, bracket}]}]}`.
 - `sweep.stop {sweep_id}` stops it and keeps the points done.
 - Recorded under `<project dir>/.anvil-motion/<stem>/sweeps/<sweep_id>/table.json`.
   The per-point runs are not recorded (a 50-point sweep would write 50 pose
@@ -71,8 +84,17 @@ says what it changes:
   viewing.
 
 **Cost and parallelism.**
-- Points run as non-realtime runs in worker processes: `parallel` defaults to
-  half the cores (3 on archserver), each under the unit's memory cap.
+- Points run as non-realtime runs in worker processes (spawned, not forked from
+  the asyncio service). The workers live inside `anvil-motion.service`'s cgroup
+  and **share its 1 GiB MemoryMax**.
+- Peak RSS per worker, measured 2026-11-24 on archserver, each in a fresh
+  process: 113 MB for a demo-1-sized point, 117 MB for a firmware-coupled
+  point, 142 MB for the Cantera piston. 108 MB of that is the imports (MuJoCo,
+  Cantera, anvil-lang).
+- The service itself peaks at 84 MB.
+- **Default `parallel` = 3**: 3 × 142 + 84 ≈ 510 MB, leaving about half the
+  cap. The cap stays at 1 GiB. `parallel` above 5 is refused with a message
+  that names the cap.
 - A demo-1-sized point takes about 0.2 s, so 50 points take about 4 s.
 - Firmware-coupled points need one circuits session each. They run with
   `parallel` at most 2 until anvil-circuits-13 confirms how many concurrent
