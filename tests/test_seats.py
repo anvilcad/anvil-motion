@@ -1,0 +1,86 @@
+import math
+
+import numpy as np
+
+from anvil_motion.seats import recognise
+from anvil_motion.spatial import Pose, axis_angle_quat
+
+
+def bore_block(r=0.0051):
+    return [{"ref": "bore", "type": "cylinder", "origin": [0, 0, 0], "axis": [0, 1, 0], "radius": r,
+             "axial_range": [-0.01, 0.01], "inner": True},
+            {"ref": "front", "type": "plane", "origin": [0, 0.01, 0], "normal": [0, 1, 0], "u": [1, 0, 0],
+             "extent": [[-0.02, 0.02], [-0.02, 0.02]]},
+            {"ref": "back", "type": "plane", "origin": [0, -0.01, 0], "normal": [0, -1, 0], "u": [1, 0, 0],
+             "extent": [[-0.02, 0.02], [-0.02, 0.02]]}]
+
+
+def pin_arm(r=0.005, collar=False, shoulder=False):
+    f = [{"ref": "pin", "type": "cylinder", "origin": [0, 0, 0], "axis": [0, 1, 0], "radius": r,
+          "axial_range": [-0.013, 0.012], "inner": False}]
+    if shoulder:  # arm face against the block's front face
+        f.append({"ref": "shoulder", "type": "plane", "origin": [0, 0.01, 0], "normal": [0, -1, 0], "u": [1, 0, 0],
+                  "extent": [[-0.006, 0.006], [-0.1, 0.006]]})
+    if collar:
+        f.append({"ref": "collar", "type": "plane", "origin": [0, -0.01, 0], "normal": [0, 1, 0], "u": [1, 0, 0],
+                  "extent": [[-0.007, 0.007], [-0.007, 0.007]]})
+    return f
+
+
+def test_pin_with_play_is_cylindrical():
+    seats, _ = recognise({"block": Pose(), "arm": Pose()}, {"block": bore_block(), "arm": pin_arm()}, ["block"])
+    assert len(seats) == 1
+    s = seats[0]
+    assert (s.id, s.kind, s.a, s.b) == ("arm/block", "cylindrical", "block", "arm")
+    assert abs(s.clearance - 1e-4) < 1e-9
+    assert np.allclose(np.abs(s.frame.rot([0, 0, 1])), [0, 1, 0])
+
+
+def test_pin_with_shoulder_and_collar_is_hinge():
+    seats, _ = recognise({"block": Pose(), "arm": Pose()},
+                         {"block": bore_block(), "arm": pin_arm(collar=True, shoulder=True)}, ["block"])
+    assert [s.kind for s in seats] == ["hinge"]
+
+
+def test_press_fit_is_fixed():
+    seats, _ = recognise({"block": Pose(), "arm": Pose()}, {"block": bore_block(0.00498), "arm": pin_arm()}, ["block"])
+    assert seats[0].kind == "fixed" and seats[0].fit == "press"
+
+
+def test_too_loose_does_not_seat():
+    seats, _ = recognise({"block": Pose(), "arm": Pose()}, {"block": bore_block(0.0060), "arm": pin_arm()}, ["block"])
+    assert seats == []
+
+
+def test_rotated_instances_still_seat():
+    q = axis_angle_quat([1, 1, 0], 0.7)
+    p = Pose([0.3, -0.2, 0.1], q)
+    seats, _ = recognise({"block": p, "arm": p * Pose([0, 0, 0], axis_angle_quat([0, 1, 0], 1.0))},
+                         {"block": bore_block(), "arm": pin_arm()}, ["block"])
+    assert len(seats) == 1
+
+
+def test_ball_in_socket():
+    seats, _ = recognise({"cup": Pose(), "ball": Pose([0, 0, 1e-5])},
+                         {"cup": [{"ref": "s", "type": "sphere", "centre": [0, 0, 0], "radius": 0.0061, "inner": True}],
+                          "ball": [{"ref": "b", "type": "sphere", "centre": [0, 0, 0], "radius": 0.006, "inner": False}]},
+                         ["cup"])
+    assert [s.kind for s in seats] == ["ball"]
+
+
+def test_bar_in_channel_is_slider_with_travel():
+    # Channel along x, 0.5 m long: floor (normal +z) and two walls (+-y). Bar 0.04 long, 20 mm square.
+    ch = [{"ref": "floor", "type": "plane", "origin": [0, 0, 0], "normal": [0, 0, 1], "u": [1, 0, 0], "extent": [[-0.25, 0.25], [-0.01, 0.01]]},
+          {"ref": "wl", "type": "plane", "origin": [0, 0.01, 0.01], "normal": [0, -1, 0], "u": [1, 0, 0], "extent": [[-0.25, 0.25], [-0.01, 0.01]]},
+          {"ref": "wr", "type": "plane", "origin": [0, -0.01, 0.01], "normal": [0, 1, 0], "u": [1, 0, 0], "extent": [[-0.25, 0.25], [-0.01, 0.01]]}]
+    bar = [{"ref": "bottom", "type": "plane", "origin": [0, 0, -0.01], "normal": [0, 0, -1], "u": [1, 0, 0], "extent": [[-0.02, 0.02], [-0.01, 0.01]]},
+           {"ref": "left", "type": "plane", "origin": [0, 0.01, 0], "normal": [0, 1, 0], "u": [1, 0, 0], "extent": [[-0.02, 0.02], [-0.01, 0.01]]},
+           {"ref": "right", "type": "plane", "origin": [0, -0.01, 0], "normal": [0, -1, 0], "u": [1, 0, 0], "extent": [[-0.02, 0.02], [-0.01, 0.01]]}]
+    seats, _ = recognise({"chan": Pose(), "bar": Pose([0.1, 0, 0.01])}, {"chan": ch, "bar": bar}, ["chan"])
+    assert [s.kind for s in seats] == ["slider"]
+    s = seats[0]
+    d = s.frame.rot([0, 0, 1])
+    assert abs(abs(d[0]) - 1) < 1e-9
+    # The bar centre at x = 0.1 can travel to x = -0.23 .. 0.23 (half-length 0.02 inside +-0.25).
+    lo, hi = sorted([s.limits["min"] * np.sign(d[0]), s.limits["max"] * np.sign(d[0])])
+    assert math.isclose(hi - lo, 0.46, abs_tol=1e-9)

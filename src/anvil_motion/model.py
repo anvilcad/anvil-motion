@@ -141,6 +141,7 @@ def build(asm: dict, options: dict | None = None) -> Built:
                               "implicitfast": mujoco.mjtIntegrator.mjINT_IMPLICITFAST}[integ]
     # Mass properties are given; never let MuJoCo infer them from geoms.
     spec.compiler.inertiafromgeom = mujoco.mjtInertiaFromGeom.mjINERTIAFROMGEOM_FALSE
+    spec.compiler.degree = False  # MjSpec defaults to degrees for joint ranges; we are SI
 
     bodies: dict[str, Any] = {}
     jmaps: dict[str, JointMap] = {j["id"]: JointMap(j["id"], j["type"]) for j in joints}

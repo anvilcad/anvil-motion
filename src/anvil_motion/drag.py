@@ -1,0 +1,135 @@
+"""Kinematic drag: move one instance towards a target pose within the seats' freedoms.
+
+Damped least squares in joint space. The drag target is a soft task; loop
+closures (connect equalities) are weighted 1e4 times harder so a closed chain
+stays closed. Joint ranges are clamped after every iteration. No dynamics: the
+result is the nearest reachable pose, which is what a hand on the part feels.
+"""
+
+from __future__ import annotations
+
+import time
+
+import mujoco
+import numpy as np
+
+from .model import Built
+from .spatial import Pose, quat_err
+
+LOOP_W = 1e4
+DAMP = 1e-6
+MAX_STEP = 0.2  # rad or m per iteration
+
+
+class Dragger:
+    def __init__(self, built: Built):
+        self.b = built
+        self.m = built.model
+        self.d = mujoco.MjData(self.m)
+        mujoco.mj_kinematics(self.m, self.d)
+        m = self.m
+        self.connects = [k for k in range(m.neq) if m.eq_type[k] == mujoco.mjtEq.mjEQ_CONNECT]
+        self.welds = [k for k in range(m.neq) if m.eq_type[k] == mujoco.mjtEq.mjEQ_WELD]
+        hs = (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE))
+        self.limited = [j for j in range(m.njnt) if m.jnt_limited[j] and int(m.jnt_type[j]) in hs]
+        self.seat_of_joint = {j: sid for sid, jm in built.joints.items() for j in jm.mj_joints}
+
+    def set_qpos(self, qpos: np.ndarray) -> None:
+        self.d.qpos[:] = qpos
+        mujoco.mj_kinematics(self.m, self.d)
+
+    def poses(self) -> dict[str, dict]:
+        return {iid: Pose(self.d.xpos[bid], self.d.xquat[bid]).to_dict() for iid, bid in self.b.body_of.items()}
+
+    def _loop_rows(self):
+        m, d = self.m, self.d
+        rows, res = [], []
+        jp1, jp2 = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+        for k in self.connects:
+            b1, b2 = m.eq_obj1id[k], m.eq_obj2id[k]
+            p1 = d.xpos[b1] + d.xmat[b1].reshape(3, 3) @ m.eq_data[k, 0:3]
+            p2 = d.xpos[b2] + d.xmat[b2].reshape(3, 3) @ m.eq_data[k, 3:6]
+            mujoco.mj_jac(m, d, jp1, None, p1, b1)
+            mujoco.mj_jac(m, d, jp2, None, p2, b2)
+            rows.append(jp1 - jp2)
+            res.append(p1 - p2)
+        if rows:
+            return np.vstack(rows), np.concatenate(res)
+        return np.zeros((0, m.nv)), np.zeros(0)
+
+    def _cost(self, bid, tgt, want_rot) -> float:
+        m, d = self.m, self.d
+        mujoco.mj_kinematics(m, d)
+        c = float(np.sum((tgt.p - d.xpos[bid]) ** 2))
+        if want_rot:
+            c += float(np.sum((0.1 * quat_err(tgt.q, d.xquat[bid])) ** 2))
+        _, rl = self._loop_rows()
+        return c + LOOP_W * float(rl @ rl)
+
+    def drag(self, instance: str, target: dict, iters: int = 100, tol: float = 1e-7,
+             budget_ms: float = 20.0) -> dict:
+        t0 = time.perf_counter()
+        m, d = self.m, self.d
+        if instance not in self.b.body_of:
+            raise KeyError(instance)
+        bid = self.b.body_of[instance]
+        tgt = Pose.from_dict(target)
+        want_rot = "quat" in target
+        jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+        it = 0
+        for it in range(iters):
+            mujoco.mj_kinematics(m, d)
+            mujoco.mj_comPos(m, d)
+            mujoco.mj_jacBody(m, d, jacp, jacr, bid)
+            e = [tgt.p - d.xpos[bid]]
+            J = [jacp]
+            if want_rot:
+                e.append(0.1 * quat_err(tgt.q, d.xquat[bid]))  # 0.1 m per rad: position dominates
+                J.append(0.1 * jacr)
+            Jl, rl = self._loop_rows()
+            A = np.vstack(J + [np.sqrt(LOOP_W) * Jl])
+            b = np.concatenate(e + [-np.sqrt(LOOP_W) * rl])
+            if m.nv == 0 or (time.perf_counter() - t0) * 1e3 > budget_ms:
+                break  # the app sends the latest pose only; a partial answer now beats a late one
+            dq = np.linalg.solve(A.T @ A + DAMP * np.eye(m.nv), A.T @ b)
+            # Cap the step: a target far outside the reachable set otherwise makes Gauss-Newton
+            # overshoot around a hinge's circle and settle on the wrong side.
+            n = np.linalg.norm(dq)
+            if n > MAX_STEP:
+                dq *= MAX_STEP / n
+            # Backtracking: Gauss-Newton 2-cycles around a hinge when the target is out of reach
+            # (a large-residual problem), so only accept steps that lower the cost.
+            c0 = float(b @ b)
+            q0 = d.qpos.copy()
+            for _ in range(8):
+                d.qpos[:] = q0
+                mujoco.mj_integratePos(m, d.qpos, dq, 1.0)
+                for j in self.limited:
+                    a = m.jnt_qposadr[j]
+                    d.qpos[a] = np.clip(d.qpos[a], *m.jnt_range[j])
+                if self._cost(bid, tgt, want_rot) < c0:
+                    break
+                dq *= 0.5
+            else:
+                d.qpos[:] = q0
+                break
+            if np.linalg.norm(dq) < tol:
+                break
+        # Close loops exactly: minimum-norm Newton steps on the closure alone.
+        for _ in range(20):
+            mujoco.mj_kinematics(m, d)
+            mujoco.mj_comPos(m, d)
+            Jl, rl = self._loop_rows()
+            if not len(rl) or np.abs(rl).max() < 1e-9:
+                break
+            dq = Jl.T @ np.linalg.solve(Jl @ Jl.T + 1e-12 * np.eye(len(rl)), -rl)
+            mujoco.mj_integratePos(m, d.qpos, dq, 1.0)
+        mujoco.mj_kinematics(m, d)
+        mujoco.mj_comPos(m, d)
+        _, rl = self._loop_rows()
+        at_limit = sorted({self.seat_of_joint[j] for j in self.limited
+                           if min(abs(d.qpos[m.jnt_qposadr[j]] - m.jnt_range[j][0]),
+                                  abs(d.qpos[m.jnt_qposadr[j]] - m.jnt_range[j][1])) < 1e-6})
+        return {"poses": self.poses(), "residual": float(np.linalg.norm(tgt.p - d.xpos[bid])),
+                "loop_gap": float(np.abs(rl).max()) if len(rl) else 0.0, "at_limit": at_limit,
+                "iterations": it + 1, "ms": 1e3 * (time.perf_counter() - t0)}
