@@ -7,13 +7,13 @@ install:
   platforms: [linux]
   setup:
     linux:
-      # anvil-lang is a private git dependency pinned in uv.lock; the clone uses your git credentials.
-      - scripts/uv-sync.sh --frozen --no-dev
+      # anvil-lang is a private git dependency pinned in uv.lock, fetched over SSH (your GitHub key; no tokens).
+      - uv sync --frozen --no-dev
       - scripts/unit.sh install
   update:
     linux:
       # Recorded runs live next to each project and in $ANVIL_MOTION_HOME; neither is touched.
-      - scripts/uv-sync.sh --frozen --no-dev
+      - uv sync --frozen --no-dev
       - scripts/unit.sh install
   remove:
     linux:
