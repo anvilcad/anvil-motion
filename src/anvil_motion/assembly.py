@@ -115,7 +115,7 @@ def load(spec: dict, options: dict | None = None) -> Assembly:
     faces = {i["id"]: i.get("faces") or [] for i in insts}
     grounded = [i["id"] for i in insts if i.get("grounded")] or ([insts[0]["id"]] if insts else [])
     coms = {i["id"]: poses[i["id"]].apply(i.get("com", [0, 0, 0])) for i in insts}
-    seats, notes = recognise(poses, faces, grounded, coms)
+    seats, notes = recognise(poses, faces, grounded, coms, spec.get("bonds") or [])
     # M15: overlapping solids first, by name and place: everything downstream (seats, joints, loops,
     # contacts) misreads them, and the error that surfaces names the symptom.
     from .overlap import describe, find_overlaps

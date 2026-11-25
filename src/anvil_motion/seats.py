@@ -36,6 +36,11 @@ TOUCH_TOL = 0.2e-3  # plane faces closer than this are in contact
 # A shaft held between two facing stops whose gaps add up to at most END_PLAY_MAX is a hinge (the play
 # is named in its text, not simulated, like radial clearance); more, and it slides between the stops.
 END_PLAY_MAX = 1.0e-3
+# A thread (exo-trial M20): the engine does not model threads, so a tapped hole or a nut shows as a
+# coaxial hole SMALLER than the shaft by the tap-drill margin: M4 into 3.3 mm is 17.5 % of the
+# radius, M12 into 10.2 mm 15 %, M3 into 2.5 mm 17 %. A tapped hole drawn at nominal size reads as
+# a plain fit (zero play) and is not a thread: nothing in the geometry says so.
+THREAD_MIN, THREAD_MAX = 0.08, 0.25
 NEAR_MAX = 5e-3  # facing stops this far away still bound a sliding seat's travel
 
 
@@ -50,8 +55,8 @@ class Face:
 @dataclass
 class Seat:
     id: str
-    a: str  # the other (nearer ground)
-    b: str  # the moving one
+    a: str  # the first-named part of the id (sorted); the seat's value is b relative to a
+    b: str  # the second-named part. Which part MOVES is `moving` / `other`, not a / b
     kind: str  # hinge | cylindrical | ball | slider | fixed
     frame: Pose  # world, z = the free axis
     clearance: float = 0.0
@@ -65,6 +70,7 @@ class Seat:
     other: str = ""
     old_id: str = ""  # the id before stable ids ("moving/other"), kept as an alias
     aliases: list[dict] = field(default_factory=list)
+    fastened: str = ""  # plain words when a thread or a clamp fixes it ("bolted: m4 clamps plate to base")
 
     def freedoms(self) -> list[dict]:
         z = self.frame.rot([0, 0, 1]).tolist()
@@ -85,7 +91,7 @@ class Seat:
                 "freedoms": self.freedoms(), "clearance": self.clearance, "fit": self.fit,
                 "radius": self.radius, "faces": self.faces, "limits": self.limits, "notes": self.notes,
                 "end_play": self.end_play, "moving": self.moving or self.b, "other": self.other or self.a,
-                "old_id": self.old_id or None, "aliases": self.aliases}
+                "old_id": self.old_id or None, "aliases": self.aliases, "fastened": self.fastened or None}
 
 
 def _unit(v) -> np.ndarray:
@@ -140,6 +146,24 @@ def _cyl_pair(f: Face, g: Face):
     return clr, f.d["o"], a1, (lo, hi), (float(s1[0]), float(s1[1])), (float(s2[0]), float(s2[1]))
 
 
+def _thread_pair(f: Face, g: Face):
+    """f outer (shaft), g inner hole smaller by the tap-drill margin, coaxial, overlapping -> axis | None."""
+    a1, a2 = f.d["ax"], g.d["ax"]
+    if abs(abs(np.dot(a1, a2)) - 1) > 1 - math.cos(ANG_TOL):
+        return None
+    if not (THREAD_MIN <= (f.d["r"] - g.d["r"]) / f.d["r"] <= THREAD_MAX):
+        return None
+    w = g.d["o"] - f.d["o"]
+    if np.linalg.norm(w - np.dot(w, a1) * a1) > LINE_TOL:
+        return None
+    s1 = f.d["rng"]
+    o2 = np.dot(g.d["o"] - f.d["o"], a1)
+    s2 = np.sort(o2 + np.sign(np.dot(a1, a2)) * g.d["rng"])
+    if min(s1[1], s2[1]) - max(s1[0], s2[0]) <= 1e-6:
+        return None
+    return f.d["o"], a1
+
+
 def _plane_gap(f: Face, g: Face) -> float | None:
     """Free space between two facing plane faces whose extents overlap (negative: they interpenetrate),
     or None when they do not face each other."""
@@ -175,14 +199,14 @@ def _interval_along(face: Face, d: np.ndarray, origin: np.ndarray) -> tuple[floa
 
 
 def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded: list[str],
-              coms: dict[str, np.ndarray] | None = None) -> tuple[list[Seat], list[str]]:
+              coms: dict[str, np.ndarray] | None = None, bonds: list[dict] | None = None) -> tuple[list[Seat], list[str]]:
     """instances: id -> world pose; faces: id -> part-frame faces; grounded: ids; coms: id -> world
     centre of mass (for the canonical direction of each seat's axis, see canonical())."""
     wf = {i: world_faces(i, p, faces.get(i, [])) for i, p in instances.items()}
     raw: list[tuple[str, str, dict]] = []  # (i, j, info) unordered pair, info per pair
     notes: list[str] = []
     for i, j in combinations(sorted(instances), 2):
-        found: dict = {"cyl": [], "sph": [], "planes": [], "near": []}
+        found: dict = {"cyl": [], "sph": [], "planes": [], "near": [], "thread": []}
         for f in wf[i]:
             for g in wf[j]:
                 for x, y in ((f, g), (g, f)):
@@ -190,6 +214,10 @@ def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded
                         r = _cyl_pair(x, y)
                         if r:
                             found["cyl"].append((x, y, r))
+                    if x.type == "cylinder" and y.type == "cylinder" and not x.d["inner"] and y.d["inner"]:
+                        th = _thread_pair(x, y)
+                        if th:
+                            found["thread"].append((x, y, th))
                     if x.type == "sphere" and y.type == "sphere" and not x.d["inner"] and y.d["inner"]:
                         clr = y.d["r"] - x.d["r"]
                         if -PRESS_MAX <= clr <= FIT_MAX and np.linalg.norm(x.d["c"] - y.d["c"]) <= LINE_TOL + max(clr, 0):
@@ -200,13 +228,33 @@ def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded
                         found["planes"].append((f, g))
                     elif gap is not None and gap > TOUCH_TOL:
                         found["near"].append((f, g, gap))
-        if found["cyl"] or found["sph"] or found["planes"]:
+        if found["cyl"] or found["sph"] or found["planes"] or found["thread"]:
             raw.append((i, j, found))
+
+    # Bonds (exo-trial M20): face pairs the project marks bonded or welded (assembly.bonds, engine
+    # data, like surface conditions). A bond whose faces do not touch is reported and ignored.
+    bonded: list[tuple[str, str, dict, Face, Face]] = []
+    for bd in bonds or []:
+        i, j = bd.get("instance_a"), bd.get("instance_b")
+        if i not in wf or j not in wf:
+            notes.append(f"bond {i}/{j}: unknown instance; ignored")
+            continue
+        fa = [f for f in wf[i] if f.ref in (bd.get("faces_a") or [])]
+        fb = [g for g in wf[j] if g.ref in (bd.get("faces_b") or [])]
+        touch = [(f, g) for f in fa for g in fb if f.type == "plane" and g.type == "plane" and _plane_contact(f, g)]
+        if not touch:
+            notes.append(f"bond {i}/{j} ({bd.get('kind', 'bonded')}): faces {bd.get('faces_a')} and {bd.get('faces_b')} "
+                         "do not touch flush; ignored")
+            continue
+        bonded.append((i, j, bd, *touch[0]))
 
     # Orientation of each seat: "other" is nearer ground in the contact graph.
     adj: dict[str, set] = {k: set() for k in instances}
+    for i, j, *_ in bonded:
+        adj[i].add(j)
+        adj[j].add(i)
     for i, j, fd in raw:
-        if fd["cyl"] or fd["sph"] or len(_span(fd["planes"])) >= 2:
+        if fd["cyl"] or fd["sph"] or fd["thread"] or len(_span(fd["planes"])) >= 2:
             adj[i].add(j)
             adj[j].add(i)
     depth = {g: 0 for g in grounded}
@@ -235,7 +283,74 @@ def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded
         s.moving, s.other = b, a
         _stable_id(s, n, coms or {})
         seats.append(s)
+    for i, j, bd, f, g in bonded:
+        kind = bd.get("kind") or "bonded"
+        words = f"{kind}: {f.inst}'s {f.ref} to {g.inst}'s {g.ref}"
+        st = next((x for x in seats if {x.a, x.b} == {i, j}), None)
+        if st is None:
+            di, dj = depth.get(i, INF), depth.get(j, INF)
+            a, b = (i, j) if (di, i) <= (dj, j) else (j, i)
+            st = Seat("", a, b, "fixed", Pose(f.d["o"]), faces=[{"instance": f.inst, "face": f.ref},
+                                                                 {"instance": g.inst, "face": g.ref}])
+            st.old_id = f"{b}/{a}"
+            st.moving, st.other = b, a
+            _stable_id(st, 1, coms or {})
+            seats.append(st)
+        st.kind, st.limits, st.end_play = "fixed", None, 0.0
+        st.fastened = words
+        st.notes.append(words + "; fixed")
+        for al in st.aliases:
+            al["kind"] = "fixed"
+    _clamps(seats, raw, notes)
     return seats, notes
+
+
+def _clamps(seats: list[Seat], raw, notes: list[str]) -> None:
+    """A fastener X threaded into T (a tapped part or a nut) whose head sits flush on a part H it passes
+    through, with H, the parts between and T touching flush across the axis one to the next, clamps that
+    stack: each of those seats on X becomes fixed. A gap anywhere in the stack (a shoulder screw that is
+    longer than the link it carries) leaves that part turning on X."""
+    planes = {frozenset((i, j)): fd["planes"] for i, j, fd in raw}
+    for th in [s for s in seats if s.fit == "thread"]:
+        ax = th.frame.rot([0, 0, 1])
+        x = th.faces[0]["instance"]  # the shaft (_classify puts the shaft's face first)
+        t = th.faces[1]["instance"]
+        through = {(s.a if s.b == x else s.b): s for s in seats
+                   if x in (s.a, s.b) and s.kind in ("hinge", "cylindrical") and abs(abs(float(np.dot(s.frame.rot([0, 0, 1]), ax))) - 1) < 1e-3}
+
+        def axial(i, j):
+            return any(abs(float(np.dot(f.d["n"], ax))) > math.cos(ANG_TOL) for f, _g in planes.get(frozenset((i, j)), []))
+        heads = [h for h in through if axial(x, h)]
+        for h in heads:
+            # breadth-first from the head's part to T over flush axial contacts, through parts X passes through
+            prev, q, found = {h: None}, [h], False
+            while q and not found:
+                u = q.pop(0)
+                for v in list(through) + [t]:
+                    if v not in prev and axial(u, v):
+                        prev[v] = u
+                        if v == t:
+                            found = True
+                            break
+                        q.append(v)
+            if not found:
+                continue
+            chain, u = [], prev.get(t)
+            while u is not None:
+                chain.append(u)
+                u = prev[u]
+            chain.reverse()
+            words = f"bolted: {x} clamps {', '.join(chain)} to {t}"
+            for p_ in chain:
+                st = through[p_]
+                st.kind, st.limits, st.end_play = "fixed", None, 0.0
+                st.fastened = words
+                st.notes.append(words + "; fixed")
+                for al in st.aliases:
+                    al["kind"] = "fixed"
+            th.fastened = words
+            notes.append(words)
+            break
 
 
 def _stable_id(s: Seat, n: int, coms: dict) -> None:
@@ -279,6 +394,15 @@ def _classify(a: str, b: str, fd: dict) -> Seat | None:
     def ref(face: Face) -> dict:
         return {"instance": face.inst, "face": face.ref}
 
+    if fd.get("thread"):
+        x, y, (o, ax) = fd["thread"][0]
+        pct = 100 * (x.d["r"] - y.d["r"]) / x.d["r"]
+        seat = Seat("", a, b, "fixed", frame_from_axis(o, ax), radius=float(x.d["r"]), fit="thread",
+                    faces=[ref(x), ref(y)],
+                    notes=[f"threaded: {x.inst} screws into {y.inst} (its {2 * y.d['r'] * 1e3:.3g} mm hole is "
+                           f"{pct:.0f} % under the {2 * x.d['r'] * 1e3:.3g} mm shaft, a tap-drill size); fixed"])
+        seat.fastened = f"{x.inst} screws into {y.inst}"
+        return seat
     if fd["cyl"]:
         # Merge coaxial pairs (a shaft in two bearings is one hinge).
         x, y, (clr, o, ax, (lo, hi), s1, s2) = fd["cyl"][0]
@@ -535,6 +659,8 @@ def describe_seat(s: "Seat") -> str:
     r = f"{2 * (s.radius + max(s.clearance, 0.0)) * 1e3:.3g} mm " if s.radius else ""
     what = {"hinge": f"{r}bore", "cylindrical": f"{r}bore", "ball": f"{r}socket", "slider": "channel",
             "fixed": "fit"}.get(s.kind, "seat")
+    if s.fastened:
+        return s.fastened
     play = f", {s.clearance * 1e3:.3g} mm play" if s.clearance > 0 else (", press fit" if s.fit == "press" else "")
     if s.kind == "hinge" and s.end_play > 0:
         play += f", {s.end_play * 1e3:.3g} mm end play"

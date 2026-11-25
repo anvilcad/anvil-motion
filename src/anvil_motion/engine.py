@@ -82,6 +82,7 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
         spec = {"name": (doc or {}).get("name", "assembly"), "revision": asm.get("revision", 0),
                 "instances": [{**{k: v for k, v in i.items()}, **parts[i["part"]]} for i in asm.get("instances", [])],
                 "surfaces": asm.get("surfaces", []),
+                "bonds": asm.get("bonds", []),  # assembly.bond_set (exo-trial M20; engine half by anvil-f8)
                 "studies": [s for s in (doc or {}).get("studies", []) if s.get("kind") == "motion"],
                 "engine_warnings": engine_warnings}
         return spec, (doc or {}).get("path")

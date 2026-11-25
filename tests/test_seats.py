@@ -343,3 +343,55 @@ def test_seat_ids_survive_grounding_and_old_ids_still_work():
     print(f"\nstable id arm~block, angle(+T) - angle(-T): {d_b:+.4f} rad with block grounded, {d_a:+.4f} rad with arm "
           f"grounded; old study {old[-1]:+.4f}, migrated {new[-1]:+.4f} ({changes})")
     assert d_b > 0 and d_a > 0  # a + torque drives a + angle, whichever part is grounded
+
+
+def test_a_bolt_clamps_its_stack_and_a_shoulder_screw_does_not():
+    """exo-trial M20: a bolted cuff had to be deleted for motion runs. A bolt threaded into a tapped
+    hole (tap-drill size, smaller than the shaft) with its head flush on the plate it passes through
+    fastens that plate; a gap under the head (a shoulder screw) leaves the plate turning."""
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parents[1] / "examples"))
+    from shapes import ALU, STEEL, box, bore_y, pin_y, stop_y
+    from anvil_motion.assembly import load
+
+    def asm(head_gap):
+        base = box("base", (0.04, 0.01, 0.04), centre=(0, -0.005, 0), grounded=True, rho=ALU, collide=False)
+        base["faces"] += [bore_y(0.00165, -0.01, 0.0, ref="tapped"), stop_y(0.0, 1, half=0.02, ref="top")]
+        plate = box("plate", (0.03, 0.005, 0.03), centre=(0, 0.0025, 0), rho=ALU, collide=False)
+        plate["faces"] += [bore_y(0.0022, 0.0, 0.005, ref="hole"), stop_y(0.0, -1, half=0.015, ref="bottom"),
+                           stop_y(0.005, 1, half=0.015, ref="top")]
+        bolt = box("m4", (0.007, 0.003, 0.007), centre=(0, 0.0065 + head_gap, 0), rho=STEEL, collide=False)
+        bolt["faces"] += [pin_y(0.002, -0.008, 0.005 + head_gap), stop_y(0.005 + head_gap, -1, half=0.0035, ref="head")]
+        return load({"instances": [base, plate, bolt], "surfaces": []})
+
+    tight = {s["id"]: s for s in asm(0.0).seats}
+    loose = {s["id"]: s for s in asm(0.5e-3).seats}
+    print("\nbolted:", {k: (v["kind"], v["description"]) for k, v in tight.items()})
+    print("shoulder gap:", {k: (v["kind"], v["description"]) for k, v in loose.items()})
+    assert tight["base~m4"]["kind"] == "fixed" and tight["base~m4"]["fit"] == "thread"
+    assert tight["m4~plate"]["kind"] == "fixed"
+    assert tight["m4~plate"]["description"] == "bolted: m4 clamps plate to base"
+    assert loose["base~m4"]["kind"] == "fixed"  # still screwed in
+    assert loose["m4~plate"]["kind"] in ("hinge", "cylindrical")  # not clamped: turns on the bolt
+
+
+def test_bonded_faces_fix_two_parts():
+    """exo-trial M20: parts of different materials joined rigidly by a bond (glue, weld) on a flush face pair."""
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parents[1] / "examples"))
+    from shapes import ALU, box, stop_y
+    from anvil_motion.assembly import load
+    base = box("base", (0.04, 0.01, 0.04), centre=(0, -0.005, 0), grounded=True, rho=ALU, collide=False)
+    base["faces"] += [stop_y(0.0, 1, half=0.02, ref="top")]
+    cuff = box("cuff", (0.02, 0.01, 0.02), centre=(0, 0.005, 0), collide=False)
+    cuff["faces"] += [stop_y(0.0, -1, half=0.01, ref="bottom")]
+    plain = load({"instances": [base, cuff], "surfaces": []})
+    assert plain.seats == []  # a flat resting contact is not a seat
+    bond = {"instance_a": "cuff", "faces_a": ["bottom"], "instance_b": "base", "faces_b": ["top"], "kind": "welded"}
+    b = load({"instances": [base, cuff], "surfaces": [], "bonds": [bond]})
+    assert [(s["id"], s["kind"], s["description"]) for s in b.seats] == [("base~cuff", "fixed", "welded: cuff's bottom to base's top")]
+    far = {**bond, "faces_b": ["nonexistent"]}
+    w = load({"instances": [base, cuff], "surfaces": [], "bonds": [far]}).warnings
+    assert any("do not touch flush; ignored" in x for x in w), w
