@@ -294,7 +294,8 @@ class Sweep:
 
     async def execute(self) -> dict:
         import multiprocessing as mp
-        with ProcessPoolExecutor(max_workers=self.parallel, mp_context=mp.get_context("spawn")) as pool:
+        from .child import oom_first
+        with ProcessPoolExecutor(max_workers=self.parallel, mp_context=mp.get_context("spawn"), initializer=oom_first) as pool:
             grid = list(itertools.product(*self.values))
             # Convergence rule (CONTRACT 54.3 / 56): convergence checks run at each axis's extremes
             # (the other axes at their middle value) and at both points of every pair where a

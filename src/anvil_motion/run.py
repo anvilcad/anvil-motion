@@ -33,6 +33,7 @@ from .spatial import Pose
 from .study import Compiled, eval_requirement, rk4
 
 CHECKS_VERSION = 1
+_EQ = int(mujoco.mjtConstraint.mjCNSTR_EQUALITY)
 STORE_MAX = 20000  # samples kept per stored series and for playback poses; checks use every step
 VALUES_BUDGET = 400 * 2 ** 20  # bytes of full-rate value arrays one run may hold
 Notify = Callable[[str, dict], Awaitable[None]]
@@ -676,6 +677,7 @@ class Run:
         E0 = None
         e_lo, e_hi, ke_hi = math.inf, -math.inf, 0.0
         W_app = W_con = W_pas = 0.0
+        has_eq = m.neq > 0
         loop_gap = 0.0
         pen = 0.0
         pen_where = ""
@@ -830,10 +832,11 @@ class Run:
                             ex_buf = [s_.get("pins", {}) for s_ in r.get("steps", [])] or [r.get("pins", {})]
                         link.last = ex_buf.pop(0)
                 # monitors
-                for k in range(d.nefc):
-                    ty = d.efc_type[k]
-                    if ty == mujoco.mjtConstraint.mjCNSTR_EQUALITY:
-                        loop_gap = max(loop_gap, abs(float(d.efc_pos[k])))
+                if has_eq and d.nefc:  # vectorised: a Python loop over every row cost ~1 s per 100k steps
+                    ne = d.nefc
+                    sel = d.efc_type[:ne] == _EQ
+                    if sel.any():
+                        loop_gap = max(loop_gap, float(np.abs(d.efc_pos[:ne][sel]).max()))
                 pen_now = 0.0
                 for k in range(d.ncon):
                     if -float(d.contact[k].dist) > pen_now:

@@ -70,6 +70,7 @@ class Service:
         self.runs: dict[str, dict] = {}  # run_id -> {run, task, session, result}
         self.sweeps: dict[str, Any] = {}
         self.draining = False
+        self._spare = None  # a warm child process (child.py) waiting for its job
         self.methods = {
             "motion.hello": self.hello,
             "motion.status": self.status,
@@ -138,7 +139,7 @@ class Service:
         self.draining = True
         for e in self.runs.values():
             if e["result"] is None and (e["run"].opts.realtime or e["run"].opts.interactive):
-                e["run"].stop("interrupted by a service restart")
+                await e["run"].stop("interrupted by a service restart")
         for e in self.sweeps.values():
             if e["result"] is None:
                 e["sweep"].stopped = True
@@ -150,7 +151,7 @@ class Service:
             await asyncio.sleep(0.2)
         for e in self.runs.values():
             if e["result"] is None:
-                e["run"].stop("interrupted by a service restart")
+                await e["run"].stop("interrupted by a service restart")
         pending = [e["task"] for e in list(self.runs.values()) + list(self.sweeps.values())
                    if e.get("task") is not None and not e["task"].done()]
         if pending:
@@ -377,6 +378,28 @@ class Service:
                 "controls": [{k: v for k, v in d.items() if not k.endswith("_si")} for d in c.controls.values()],
                 "condition_parameters": _condition_parameters(st)}
 
+    def _spawn_child(self):
+        import multiprocessing as mp
+        from .child import child_main
+        ctx = mp.get_context("spawn")
+        parent, child = ctx.Pipe()
+        proc = ctx.Process(target=child_main, args=(child,), daemon=True)
+        proc.start()
+        child.close()
+        return proc, parent
+
+    async def _take_child(self):
+        """A warm child for the next run, and a new spare starting behind it (imports cost ~1 s)."""
+        spare, self._spare = self._spare, None
+        if spare is None or not spare[0].is_alive():
+            spare = self._spawn_child()
+        proc, conn = spare
+        msg = await asyncio.to_thread(conn.recv)  # ("ready",) once its imports are done
+        if msg != ("ready",):
+            raise RpcError("internal", f"a run process did not start: {msg!r}")
+        self._spare = self._spawn_child()
+        return proc, conn
+
     def _not_draining(self) -> None:
         if self.draining:
             raise RpcError("runtime", "motiond is restarting; try again in a few seconds")
@@ -420,32 +443,35 @@ class Service:
             if src is None:
                 raise RpcError("validation", f"no recorded run {replay_inputs!r} to replay inputs from")
             replay = [{**e, "value_si": e.get("value_si")} for e in src.get("inputs", [])]
-        run = Run(run_id, built.built, c, built.seats, spec_run.get("surfaces", []),
-                  RunOptions(realtime=realtime or interactive, t_end=duration if (duration and not c) else None,
-                             interactive=interactive, replay=replay), notify, faces=built.faces)
-        entry = {"run": run, "session": sess, "result": None, "study": (st or {}).get("id"), "conditions": conditions or []}
+        opts = RunOptions(realtime=realtime or interactive, t_end=duration if (duration and not c) else None,
+                          interactive=interactive, replay=replay)
+        runs_dir = sess.runs_dir or (self.runs_root / "unsaved" if self.runs_root else None)
+        job = {"run_id": run_id, "spec": spec_run, "model_opts": model_opts, "study": st, "overrides": overrides,
+               "surfaces": spec_run.get("surfaces", []), "runs_dir": str(runs_dir) if runs_dir else None,
+               "opts": {k: getattr(opts, k) for k in ("realtime", "frame_hz", "record_every", "dt", "t_end", "exchange",
+                                                      "checks", "convergence", "interactive", "replay", "dt_scale")}}
+        proc, conn = await self._take_child()
+        conn.send(("job", job))
+        handle = RunHandle(self, sess, run_id, proc, conn, opts)
+        entry = {"run": handle, "session": sess, "result": None, "study": (st or {}).get("id"),
+                 "conditions": conditions or [], "runs_dir": runs_dir}
         self.runs[run_id] = entry
 
         async def go():
-            try:
-                res = await run.execute()
-            except RunError as e:
-                res = {"run_id": run_id, "status": "error", "error": {"message": str(e), "kind": e.kind},
-                       "checks": [], "duration_s": 0, "frames": 0, "series": {}, "requirements": [], "notes": []}
-            except Exception as e:  # never lose a run silently
-                traceback.print_exc()
-                res = {"run_id": run_id, "status": "error", "error": {"message": f"{type(e).__name__}: {e}", "kind": "internal"},
-                       "checks": [], "duration_s": 0, "frames": 0, "series": {}, "requirements": [], "notes": []}
+            res = await handle.done
+            await handle.flushed()
             res["conditions"] = conditions or []
+            if handle.peak_mb:
+                res.setdefault("notes", []).append(f"run process peak memory {handle.peak_mb:.0f} MB")
             entry["result"] = res
-            if sess.runs_dir and "_poses" in res:
-                try:
-                    await asyncio.to_thread(write_run, sess.runs_dir / run_id, res)
-                except OSError as e:
-                    res.setdefault("notes", []).append(f"could not record the run: {e}")
-            await self.send(sess, "motion.done", {"run_id": run_id, "status": res["status"], "checks": res["checks"],
+            try:
+                conn.close()
+            except OSError:
+                pass
+            await asyncio.to_thread(proc.join, 5)
+            await self.send(sess, "motion.done", {"run_id": run_id, "status": res["status"], "checks": res.get("checks", []),
                                                   "requirements": res.get("requirements", []),
-                                                  "duration_s": res["duration_s"], "frames": res["frames"],
+                                                  "duration_s": res.get("duration_s", 0), "frames": res.get("frames", 0),
                                                   "error": res.get("error")})
 
         entry["task"] = asyncio.create_task(go())
@@ -483,10 +509,10 @@ class Service:
             raise RpcError("validation", f"run {run_id} has finished")
         try:
             if inputs is not None:
-                return e["run"].submit_inputs(inputs)
+                return await e["run"].submit_inputs(inputs)
             if serial is not None:
-                return e["run"].submit_input({"serial": serial})
-            return e["run"].submit_input({"part": part, "control": control, "value": value} if part
+                return await e["run"].submit_input({"serial": serial})
+            return await e["run"].submit_input({"part": part, "control": control, "value": value} if part
                                          else {"control": control, "value": value})
         except RunError as err:
             raise RpcError(err.kind, str(err)) from err
@@ -497,7 +523,7 @@ class Service:
             raise RpcError("validation", f"run {run_id} has finished")
         if e["run"].state != "paused":
             raise RpcError("validation", "run.step works on a paused run; pause it first")
-        n = e["run"].step_once(exchanges)
+        n = await e["run"].step_once(exchanges)
         return {"ok": True, "steps": n}
 
     def _run(self, run_id: str) -> dict:
@@ -507,15 +533,15 @@ class Service:
         return e
 
     async def run_pause(self, run_id: str) -> dict:
-        self._run(run_id)["run"].pause()
+        await self._run(run_id)["run"].pause()
         return {"ok": True}
 
     async def run_resume(self, run_id: str) -> dict:
-        self._run(run_id)["run"].resume()
+        await self._run(run_id)["run"].resume()
         return {"ok": True}
 
     async def run_stop(self, run_id: str) -> dict:
-        self._run(run_id)["run"].stop()
+        await self._run(run_id)["run"].stop()
         return {"ok": True}
 
     async def run_result(self, run_id: str) -> dict:
@@ -535,11 +561,24 @@ class Service:
             return json.loads((d / run_id / "series.json").read_text())
         return None
 
-    async def run_seek(self, run_id: str, t: float) -> dict:
-        import numpy as np
+    def _poses_of(self, run_id: str) -> dict | None:
+        """The run's result with its poses, read from the recording (the run executed in a child)."""
         e = self.runs.get(run_id)
         res = e["result"] if e else None
-        if res is None or "_poses" not in res:
+        if res is None:
+            return None
+        if "_poses" not in res:
+            d = e.get("runs_dir") or self.s.runs_dir
+            f = Path(d) / run_id / "poses.bin" if d else None
+            if f is None or not f.exists():
+                return None
+            res["_poses"] = load_poses(f)
+        return res
+
+    async def run_seek(self, run_id: str, t: float) -> dict:
+        import numpy as np
+        res = self._poses_of(run_id)
+        if res is None:
             raise RpcError("validation", f"run {run_id} has no recorded poses in this session")
         insts, poses, ts = res["_poses"]
         k = int(np.clip(np.searchsorted(ts, t), 0, len(ts) - 1))
@@ -556,9 +595,8 @@ class Service:
         true speed, 0.01 is 100x slow motion (a 20 ms burn is a blink at true speed). Returns at once;
         a motion.played notification marks the end."""
         import numpy as np
-        e = self.runs.get(run_id)
-        res = e["result"] if e else None
-        if res is None or "_poses" not in res:
+        res = self._poses_of(run_id)
+        if res is None:
             raise RpcError("validation", f"run {run_id} has no recorded poses in this session (still computing?)")
         if not (1e-4 <= speed <= 100):
             raise RpcError("validation", "speed must be within 0.0001 .. 100")
@@ -613,7 +651,7 @@ class Service:
         import shutil
         e = self.runs.pop(run_id, None)
         if e and e["result"] is None:
-            e["run"].stop()
+            await e["run"].stop()
         d = self.s.runs_dir
         if d and (d / run_id).is_dir() and (d / run_id).resolve().parent == d.resolve():
             shutil.rmtree(d / run_id)
@@ -722,9 +760,9 @@ class Service:
             pass
         finally:
             sess = self.sessions.pop(ws, None)
-            for e in self.runs.values():  # a vanished client's live runs stop; recorded ones stay
-                if e["session"] is sess and e["result"] is None:
-                    e["run"].stop()
+            for e in self.runs.values():  # a vanished client's LIVE runs stop; batch runs finish and record
+                if e["session"] is sess and e["result"] is None and (e["run"].opts.realtime or e["run"].opts.interactive):
+                    asyncio.create_task(e["run"].stop("the client disconnected"))
 
     async def _answer(self, ws: ServerConnection, raw: str) -> None:
         out = await self.handle(ws, raw)
@@ -733,6 +771,139 @@ class Service:
                 await ws.send(out)
             except ConnectionClosed:
                 pass
+
+
+class RunHandle:
+    """The service's view of a run executing in a child process (child.py): relays frames to the
+    client in order, commands to the child, and fails the run alone if the child dies or passes
+    its memory budget."""
+
+    def __init__(self, svc: "Service", sess: Session, run_id: str, proc, conn, opts: RunOptions):
+        self.svc, self.sess, self.run_id, self.proc, self.conn, self.opts = svc, sess, run_id, proc, conn, opts
+        self.state = "running"
+        self.t_sim, self.t_end_run = 0.0, None
+        self.loop = asyncio.get_running_loop()
+        self.done: asyncio.Future = self.loop.create_future()
+        self._futs: dict[int, asyncio.Future] = {}
+        self._n = 0
+        self._out: asyncio.Queue = asyncio.Queue()
+        self.peak_mb = 0.0
+        self.loop.add_reader(conn.fileno(), self._readable)
+        self._sender = asyncio.create_task(self._send_loop())
+        self._watch = asyncio.create_task(self._watchdog())
+
+    def _readable(self) -> None:
+        try:
+            while self.conn.poll():
+                msg = self.conn.recv()
+                kind = msg[0]
+                if kind == "notify":
+                    _, method, params = msg
+                    if method == "motion.frame":
+                        self.t_sim = params.get("t_sim", self.t_sim)
+                    self._out.put_nowait((method, params))
+                elif kind == "reply":
+                    _, rid, res, err = msg
+                    fut = self._futs.pop(rid, None)
+                    if fut and not fut.done():
+                        fut.set_exception(RunError(err["message"], err["kind"])) if err else fut.set_result(res)
+                elif kind == "done":
+                    self._finish(msg[1])
+        except (EOFError, OSError):
+            self._died()
+
+    async def _send_loop(self) -> None:
+        while True:
+            method, params = await self._out.get()
+            await self.svc.send(self.sess, method, params)
+            self._out.task_done()
+
+    def _finish(self, res: dict) -> None:
+        try:
+            self.loop.remove_reader(self.conn.fileno())
+        except (ValueError, OSError):
+            pass
+        self.state = res.get("status", "done")
+        if not self.done.done():
+            self.done.set_result(res)
+
+    def _fail(self, message: str) -> None:
+        self._finish({"run_id": self.run_id, "status": "error", "error": {"message": message, "kind": "runtime"},
+                      "checks": [], "duration_s": self.t_sim, "frames": 0, "series": {}, "requirements": [], "notes": []})
+
+    def _died(self) -> None:
+        if not self.done.done():
+            code = self.proc.exitcode
+            self._fail(f"run {self.run_id}: its process ended unexpectedly (exit {code}"
+                       f"{': killed, most likely out of memory' if code == -9 else ''}); other runs are unaffected")
+
+    async def _watchdog(self) -> None:
+        from .child import rss_mb, run_memory_mb
+        budget = run_memory_mb()
+        while not self.done.done():
+            await asyncio.sleep(0.5)
+            mb = rss_mb(self.proc.pid)
+            if mb is not None:
+                self.peak_mb = max(self.peak_mb, mb)
+                if mb > budget:
+                    self.proc.kill()
+                    self._fail(f"run {self.run_id} exceeded its memory budget ({budget / 1024:.1f} GB) at t = "
+                               f"{self.t_sim:.3f} s and was stopped; other runs are unaffected. Use a larger dt, a "
+                               "shorter end or fewer quantities")
+                    return
+            elif not self.proc.is_alive():
+                await asyncio.sleep(0.3)  # let a final "done" arrive first
+                self._died()
+                return
+
+    async def cmd(self, name: str, args: dict | None = None):
+        if self.done.done():
+            raise RunError(f"run {self.run_id} has finished", "validation")
+        self._n += 1
+        fut = self.loop.create_future()
+        self._futs[self._n] = fut
+        self.conn.send(("cmd", self._n, name, args or {}))
+        return await asyncio.wait_for(fut, 10)
+
+    async def pause(self):
+        r = await self.cmd("pause")
+        self.state = "paused"
+        return r
+
+    async def resume(self):
+        r = await self.cmd("resume")
+        self.state = "running"
+        return r
+
+    async def stop(self, reason: str | None = None):
+        try:
+            return await self.cmd("stop", {"reason": reason})
+        except (RunError, asyncio.TimeoutError):
+            return {"ok": False}
+
+    async def step_once(self, exchanges: int = 1):
+        return (await self.cmd("step", {"exchanges": exchanges}))["steps"]
+
+    async def submit_input(self, entry: dict):
+        return await self.cmd("input", entry)
+
+    async def submit_inputs(self, entries: list):
+        return await self.cmd("inputs", {"inputs": entries})
+
+    async def flushed(self) -> None:
+        await self._out.join()
+        self._sender.cancel()
+
+
+def load_poses(path: Path):
+    """poses.bin (run.write_run) -> (instances, poses float32 [n, 7*k], times float32 [n])."""
+    import numpy as np
+    raw = path.read_bytes()
+    n = int.from_bytes(raw[:4], "little")
+    hdr = json.loads(raw[4:4 + n])
+    insts = hdr["instances"]
+    data = np.frombuffer(raw[4 + n:], "<f4").reshape(-1, 1 + 7 * len(insts)) if len(raw) > 4 + n else np.zeros((0, 1 + 7 * len(insts)), np.float32)
+    return insts, data[:, 1:], data[:, 0]
 
 
 def _condition_parameters(study: dict | None) -> list[dict]:
@@ -774,6 +945,7 @@ async def run(host: str = "127.0.0.1", port: int = PORT, spec_file: str | None =
     stop = asyncio.get_running_loop().create_future()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, lambda: stop.done() or stop.set_result(True))
+    svc._spare = svc._spawn_child()  # warm before the first run (imports cost ~1 s)
     async with serve(svc.connection, host, port, max_size=256 * 2 ** 20):
         print(f"anvil-motion {__version__} listening on ws://{host}:{port}", flush=True)
         await stop
