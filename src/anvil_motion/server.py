@@ -69,8 +69,10 @@ class Service:
         self._cur: contextvars.ContextVar[Session] = contextvars.ContextVar("session", default=self.default)
         self.runs: dict[str, dict] = {}  # run_id -> {run, task, session, result}
         self.sweeps: dict[str, Any] = {}
+        self.draining = False
         self.methods = {
             "motion.hello": self.hello,
+            "motion.status": self.status,
             "assembly.load": self.assembly_load,
             "seats.list": self.seats_list,
             "surfaces.list": self.surfaces_list,
@@ -112,6 +114,47 @@ class Service:
         self.s.client = client
         from anvil_lang import __version__ as lang_v  # type: ignore[attr-defined]
         return {"version": __version__, "mujoco": mujoco.__version__, "anvil_lang": lang_v}
+
+    async def status(self) -> dict:
+        """Is motiond busy? Active runs (live or computing ahead, with or without a client attached)
+        and sweeps. Check it before restarting the service (F11: restarts killed runs that had no
+        client connected)."""
+        runs = []
+        for rid, e in self.runs.items():
+            if e["result"] is not None:
+                continue
+            r = e["run"]
+            runs.append({"run_id": rid, "study": e.get("study"), "state": r.state, "interactive": r.opts.interactive,
+                         "realtime": r.opts.realtime, "t_sim": getattr(r, "t_sim", 0.0), "t_end": getattr(r, "t_end_run", None),
+                         "client_connected": e["session"].ws is not None and e["session"] in self.sessions.values()})
+        sweeps = [{"sweep_id": sid, "done": e["sweep"].done, "of": e["sweep"].total}
+                  for sid, e in self.sweeps.items() if e["result"] is None]
+        return {"version": __version__, "busy": bool(runs or sweeps), "active_runs": runs, "sweeps": sweeps,
+                "clients": len(self.sessions), "draining": self.draining}
+
+    async def drain(self, timeout: float = 60.0) -> None:
+        """SIGTERM: refuse new work; let batch runs finish within `timeout`; stop live ones at once
+        (they cannot be hurried); record whatever is still running as interrupted, never lose it."""
+        self.draining = True
+        for e in self.runs.values():
+            if e["result"] is None and (e["run"].opts.realtime or e["run"].opts.interactive):
+                e["run"].stop("interrupted by a service restart")
+        for e in self.sweeps.values():
+            if e["result"] is None:
+                e["sweep"].stopped = True
+        t0 = asyncio.get_running_loop().time()
+        while asyncio.get_running_loop().time() - t0 < timeout:
+            if not any(e["result"] is None for e in self.runs.values()) and \
+                    not any(e["result"] is None for e in self.sweeps.values()):
+                break
+            await asyncio.sleep(0.2)
+        for e in self.runs.values():
+            if e["result"] is None:
+                e["run"].stop("interrupted by a service restart")
+        pending = [e["task"] for e in list(self.runs.values()) + list(self.sweeps.values())
+                   if e.get("task") is not None and not e["task"].done()]
+        if pending:
+            await asyncio.wait(pending, timeout=10)
 
     async def assembly_load(self, spec: dict | None = None, spec_file: str | None = None, engine: str | None = None,
                             project: str | None = None, runs_dir: str | None = None) -> dict:
@@ -334,6 +377,10 @@ class Service:
                 "controls": [{k: v for k, v in d.items() if not k.endswith("_si")} for d in c.controls.values()],
                 "condition_parameters": _condition_parameters(st)}
 
+    def _not_draining(self) -> None:
+        if self.draining:
+            raise RpcError("runtime", "motiond is restarting; try again in a few seconds")
+
     async def run_start(self, study: Any = None, overrides: dict | None = None, realtime: bool = True,
                         duration: float | None = None, couple: dict | None = None, time: dict | None = None,
                         conditions: list | None = None, interactive: bool = False,
@@ -346,6 +393,7 @@ class Service:
                 raise RpcError("validation", "couple/time overrides need a study")
             study = {**st0, **({"couple": {**(st0.get("couple") or {}), **couple}} if couple else {}),
                      **({"time": {**(st0.get("time") or {}), **time}} if time else {})}
+        self._not_draining()
         sess = self.s
         self.need()
         await self.refresh(always=True)  # run what the project holds now, not what it held at load
@@ -574,6 +622,7 @@ class Service:
     async def sweep_start(self, axes: list, study: Any = None, conditions: list | None = None,
                           metrics: list | None = None, mode: str = "grid", parallel: int | None = None) -> dict:
         from .sweep import ConditionError, Sweep, default_parallel
+        self._not_draining()
         sess = self.s
         self.need()
         await self.refresh(always=True)
@@ -721,6 +770,14 @@ async def run(host: str = "127.0.0.1", port: int = PORT, spec_file: str | None =
     spec = json.loads(Path(spec_file).read_text()) if spec_file else None
     home = Path(os.environ.get("ANVIL_MOTION_HOME", Path.home() / ".local/share/anvil-motion"))
     svc = Service(spec, home / "runs")
+    import signal
+    stop = asyncio.get_running_loop().create_future()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(sig, lambda: stop.done() or stop.set_result(True))
     async with serve(svc.connection, host, port, max_size=256 * 2 ** 20):
         print(f"anvil-motion {__version__} listening on ws://{host}:{port}", flush=True)
-        await asyncio.Future()
+        await stop
+        busy = (await svc.status())["busy"]
+        print(f"anvil-motion: stopping{'; letting active runs finish (60 s at most)' if busy else ''}", flush=True)
+        await svc.drain(float(os.environ.get("ANVIL_MOTION_DRAIN_S", "60")))
+        print("anvil-motion: stopped", flush=True)

@@ -22,6 +22,8 @@ Description=anvil-motion service (motiond, ws://127.0.0.1:7881)
 [Service]
 ExecStart=$repo/.venv/bin/anvil-motion serve
 Restart=on-failure
+# a stop lets batch runs finish (60 s at most, ANVIL_MOTION_DRAIN_S) and records the rest as interrupted
+TimeoutStopSec=90
 MemoryMax=1G
 MemorySwapMax=0
 Environment=ANVIL_MOTION_HOME=${ANVIL_MOTION_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/anvil-motion}

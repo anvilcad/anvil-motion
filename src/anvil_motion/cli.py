@@ -24,6 +24,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--study", help="study id inside the spec, or a study JSON file")
     r.add_argument("--json", action="store_true", help="print the full result as JSON")
     sub.add_parser("seats", help="list the seats of a spec").add_argument("spec")
+    st = sub.add_parser("status", help="is the running service busy? exit 0 idle, 3 busy, 1 not reachable")
+    st.add_argument("--url", default="ws://127.0.0.1:7881")
+    st.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "serve":
         from .server import run as serve
@@ -32,6 +35,8 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             pass
         return 0
+    if a.cmd == "status":
+        return _status(a.url, a.json)
     from .assembly import load
     spec = json.loads(Path(a.spec).read_text())
     asm = load(spec)
@@ -74,6 +79,31 @@ def main(argv: list[str] | None = None) -> int:
             print("  note:", n)
     failed_req = any(r["status"] != "pass" for r in res["requirements"])
     return 0 if res["status"] == "ok" and not failed_req else 1
+
+
+def _status(url: str, as_json: bool) -> int:
+    async def ask():
+        from websockets.asyncio.client import connect
+        async with connect(url) as ws:
+            await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "motion.status", "params": {}}))
+            return json.loads(await ws.recv())["result"]
+    try:
+        st = asyncio.run(ask())
+    except OSError as e:
+        print(f"anvil-motion is not reachable at {url}: {e}", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(st))
+    else:
+        print(f"anvil-motion {st['version']}: {'BUSY' if st['busy'] else 'idle'}; {st['clients']} client(s)"
+              + ("; draining" if st["draining"] else ""))
+        for r in st["active_runs"]:
+            print(f"  run {r['run_id']} ({r['study']}): {r['state']}, t {r['t_sim']:.3f}/{r['t_end'] or 0:.3f} s, "
+                  f"{'interactive' if r['interactive'] else 'realtime' if r['realtime'] else 'batch'}, "
+                  f"{'client attached' if r['client_connected'] else 'no client attached'}")
+        for w in st["sweeps"]:
+            print(f"  sweep {w['sweep_id']}: {w['done']}/{w['of']} points")
+    return 3 if st["busy"] else 0
 
 
 if __name__ == "__main__":

@@ -502,8 +502,9 @@ class Run:
         self._pause.set()
         self.state = "running"
 
-    def stop(self):
+    def stop(self, reason: str | None = None):
         self._stop = True
+        self._stop_reason = reason
         self._pause.set()
 
     async def execute(self) -> dict:
@@ -691,8 +692,11 @@ class Run:
                     dt = dts[step]
                     m.opt.timestep = dt
                 if self._stop:
-                    status = "stopped"
+                    status = "interrupted" if getattr(self, "_stop_reason", None) else "stopped"
+                    if getattr(self, "_stop_reason", None):
+                        notes.append(f"{self._stop_reason} at t = {d.time:.4f} s of {t_end:g} s; the run up to there is kept")
                     break
+                self.t_sim, self.t_end_run = d.time, t_end
                 self._step = step
                 if getattr(self, "_step_until", None) is not None and step >= self._step_until:
                     self._step_until = None
@@ -928,8 +932,13 @@ class Run:
                                             if seat_pairs and not self.faces else "no moving seats to check")}),
             {"name": "seat_limits", "status": "info",
              "detail": "; ".join(f"{sid} at its end stop for {n * dt:.3f} s" for sid, n in at_limit_steps.items()) or "no end stops reached"},
-            {"name": "realtime", "status": "pass" if rtf_busy >= 1 else "fail",
-             "detail": f"computed at {rtf_busy:.2f}x real time ({1e6 * busy / max(1, len(rec_t) * self.opts.record_every):.0f} us per step)"},
+            # pass/fail only for a run meant to play live; a batch run, or one that switched to computing
+            # ahead, was never meant to keep up, so a slow one is information, not a failure (F10).
+            {"name": "realtime",
+             "status": ("pass" if rtf_busy >= 1 else "fail") if (self.opts.realtime and mode_now[0] != "computing") else "info",
+             "detail": f"computed at {rtf_busy:.2f}x real time ({1e6 * busy / max(1, len(rec_t) * self.opts.record_every):.0f} us per step)"
+                       + ("" if self.opts.realtime and mode_now[0] != "computing" else
+                          "; computed ahead, then played back at true speed" if mode_now[0] == "computing" else "; a batch run")},
         ]
         series = {}
         arr = np.asarray(rec_v, float) if rec_v and rec_v[0] else np.zeros((len(rec_t), 0))
