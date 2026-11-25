@@ -71,6 +71,7 @@ class Service:
         self.sweeps: dict[str, Any] = {}
         self.draining = False
         self._spare = None  # a warm child process (child.py) waiting for its job
+        self.starting = 0  # run.start / sweep.start calls not yet registered (waiting for collision shapes)
         self.methods = {
             "motion.hello": self.hello,
             "motion.status": self.status,
@@ -131,8 +132,10 @@ class Service:
                          "client_connected": e["session"].ws is not None and e["session"] in self.sessions.values()})
         sweeps = [{"sweep_id": sid, "done": e["sweep"].done, "of": e["sweep"].total}
                   for sid, e in self.sweeps.items() if e["result"] is None]
-        return {"version": __version__, "busy": bool(runs or sweeps), "active_runs": runs, "sweeps": sweeps,
-                "clients": len(self.sessions), "draining": self.draining}
+        # A start waiting for collision shapes (up to 180 s) is not a run yet, but restarting then would
+        # lose it: `ownbox update anvil` reads this to decide whether motiond may restart.
+        return {"version": __version__, "busy": bool(runs or sweeps or self.starting), "active_runs": runs,
+                "sweeps": sweeps, "starting": self.starting, "clients": len(self.sessions), "draining": self.draining}
 
     async def drain(self, timeout: float = 60.0) -> None:
         """SIGTERM: refuse new work; let batch runs finish within `timeout`; stop live ones at once
@@ -522,6 +525,16 @@ class Service:
                         duration: float | None = None, couple: dict | None = None, time: dict | None = None,
                         conditions: list | None = None, interactive: bool = False,
                         replay_inputs: str | None = None) -> dict:
+        self.starting += 1
+        try:
+            return await self._run_start(study=study, overrides=overrides, realtime=realtime, duration=duration, couple=couple, time=time, conditions=conditions, interactive=interactive, replay_inputs=replay_inputs)
+        finally:
+            self.starting -= 1
+
+    async def _run_start(self, study: Any = None, overrides: dict | None = None, realtime: bool = True,
+                        duration: float | None = None, couple: dict | None = None, time: dict | None = None,
+                        conditions: list | None = None, interactive: bool = False,
+                        replay_inputs: str | None = None) -> dict:
         """couple/time merge into the study's own blocks for this run only; a check's remedy
         (checks[].remedy.run_start) is exactly such a set of parameters."""
         if couple or time:
@@ -535,6 +548,7 @@ class Service:
         self.need()
         await self.refresh(always=True)  # run what the project holds now, not what it held at load
         col_notes = await self._await_collision(sess)
+        self._not_draining()  # a restart may have begun while it waited
         asm = self.need()
         st = await self._study_async(study)
         spec_run, model_opts = asm.spec, None
@@ -794,12 +808,21 @@ class Service:
 
     async def sweep_start(self, axes: list, study: Any = None, conditions: list | None = None,
                           metrics: list | None = None, mode: str = "grid", parallel: int | None = None) -> dict:
+        self.starting += 1
+        try:
+            return await self._sweep_start(axes=axes, study=study, conditions=conditions, metrics=metrics, mode=mode, parallel=parallel)
+        finally:
+            self.starting -= 1
+
+    async def _sweep_start(self, axes: list, study: Any = None, conditions: list | None = None,
+                          metrics: list | None = None, mode: str = "grid", parallel: int | None = None) -> dict:
         from .sweep import ConditionError, Sweep, default_parallel
         self._not_draining()
         sess = self.s
         self.need()
         await self.refresh(always=True)
         col_notes = await self._await_collision(sess)
+        self._not_draining()
         asm = self.need()
         st = await self._study_async(study)
         if st is not None and metrics:

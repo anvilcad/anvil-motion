@@ -156,3 +156,41 @@ def test_exo_hinge_in_a_concave_plate(tmp_path):
     assert th[-1] > 0.05, th[-1]  # with the torque
     assert w_con <= 1e-6, ck["energy_balance"]["detail"]
     assert ck["penetration"]["status"] == "pass", ck["penetration"]["detail"]
+
+
+def test_status_is_busy_while_a_start_waits_for_shapes(tmp_path):
+    """`ownbox update anvil` restarts motiond only when `anvil-motion status` says idle; a run.start
+    waiting for a decomposition is not a run yet, but restarting then would lose it."""
+    import asyncio
+    import json
+    import os
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve
+    from anvil_motion.server import Service
+    from test_server import Client, free_port
+    os.environ["ANVIL_MOTION_HOME"] = str(tmp_path / "home")
+    sp = tmp_path / "s.json"
+    sp.write_text(json.dumps(spec()))
+
+    async def main():
+        svc = Service(None, tmp_path / "runs")
+        port = free_port()
+        async with serve(svc.connection, "127.0.0.1", port, max_size=2 ** 28):
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2 ** 28) as ws, \
+                    connect(f"ws://127.0.0.1:{port}", max_size=2 ** 28) as ws2:
+                c, c2 = Client(ws), Client(ws2)
+                await c.call("assembly.load", spec_file=str(sp))
+                start = asyncio.create_task(c.call("run.start", realtime=False, duration=0.2))
+                during = None
+                while not start.done():  # the start waits for the block's pieces
+                    st = (await c2.call("motion.status"))["result"]
+                    if st["starting"]:
+                        during = st
+                    await asyncio.sleep(0.05)
+                await start
+                await c.wait_any(("motion.done",), timeout=60)
+                after = (await c2.call("motion.status"))["result"]
+                return during, after
+    during, after = asyncio.run(main())
+    assert during["busy"] and during["starting"] == 1, during
+    assert not after["busy"] and after["starting"] == 0, after
