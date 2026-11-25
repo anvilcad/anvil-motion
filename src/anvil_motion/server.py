@@ -185,7 +185,25 @@ class Service:
             return
         if not always and (revision is None or revision <= sess.asm.revision):
             return
+        if always and revision is None:
+            # ask the engine which revision it holds (one small call) and reload only if it moved
+            current = await self._engine_revision(sess.engine)
+            if current is not None and current == sess.asm.revision:
+                return
         await self.assembly_load(engine=sess.engine, project=None, runs_dir=str(sess.runs_dir) if sess.runs_dir else None)
+
+    async def _engine_revision(self, url: str) -> int | None:
+        from websockets.asyncio.client import connect
+        try:
+            async with connect(url, max_size=64 * 2 ** 20) as ws:
+                await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "assembly.get", "params": {}}))
+                while True:
+                    msg = json.loads(await ws.recv())
+                    if msg.get("id") == 1:
+                        got = msg.get("result") or {}
+                        return int((got.get("assembly", got) or {}).get("revision", 0))
+        except (OSError, ValueError, TypeError):
+            return None
 
     def need(self) -> Assembly:
         if self.s.asm is None:
@@ -195,7 +213,11 @@ class Service:
     def _stale(self, revision: int | None) -> bool:
         return revision is not None and revision < self.need().revision
 
-    async def seats_list(self) -> list:
+    async def seats_list(self, revision: int | None = None) -> list:
+        """The seats of the assembly as the engine holds it NOW (anvil-ba: right after a set_pose the
+        loaded copy was stale); revision, if given, works as for place.preview."""
+        self.need()
+        await self.refresh(revision, always=revision is None)
         return self.need().seats
 
     async def surfaces_list(self) -> list:

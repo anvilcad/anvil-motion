@@ -68,6 +68,9 @@ def test_committed_snap_is_what_runs(tmp_path):
                     assert abs(sp["pos"][0]) < 1e-9 and abs(sp["pos"][2] + 0.010) < 1e-9, sp
                     # the app commits the snapped pose to the engine, then plays
                     assert "error" not in await e.call("assembly.instance_set_pose", id="pin", pose=sp)
+                    # seats.list follows the engine right away (anvil-ba saw [] until a reload)
+                    now = (await c.call("seats.list"))["result"]
+                    assert [x["id"] for x in now] == ["pin/block"], now
                     st = (await c.call("run.start", realtime=False, duration=0.5))["result"]
                     frames = []
                     while True:
