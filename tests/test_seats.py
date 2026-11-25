@@ -379,7 +379,10 @@ def test_a_bolt_clamps_its_stack_and_a_shoulder_screw_does_not():
     assert tight["m4~plate"]["kind"] == "fixed"
     assert tight["m4~plate"]["description"] == "bolted: m4 clamps plate to base"
     assert loose["base~m4"]["kind"] == "fixed"  # still screwed in
-    assert loose["m4~plate"]["kind"] in ("hinge", "cylindrical")  # not clamped: turns on the bolt
+    # not clamped: it turns on the bolt, held between the base below (a THIRD part, tied to the bolt by
+    # its thread) and the head 0.5 mm above: a hinge with end play, not a part sliding off the bolt
+    assert loose["m4~plate"]["kind"] == "hinge" and abs(loose["m4~plate"]["end_play"] - 0.5e-3) < 1e-6, loose["m4~plate"]
+    assert "0.5 mm end play" in loose["m4~plate"]["description"]
 
 
 def test_bonded_faces_fix_two_parts():

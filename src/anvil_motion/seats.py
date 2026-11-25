@@ -146,6 +146,89 @@ def _cyl_pair(f: Face, g: Face):
     return clr, f.d["o"], a1, (lo, hi), (float(s1[0]), float(s1[1])), (float(s2[0]), float(s2[1]))
 
 
+def _apply_axial(seat: "Seat") -> None:
+    """Hinge or cylindrical from the axial stops: touching stops (`sides`: +1 blocks +axis travel of the
+    moving part, -1 blocks -axis) and facing stops a little way off (`near`: side -> gap). Both sides
+    held, with gaps adding up to at most END_PLAY_MAX: a hinge with end play. Otherwise it slides."""
+    ax_ = seat._axial
+    sides, near = ax_["sides"], {k: v for k, v in ax_["near"].items() if k not in ax_["sides"]}
+    lo_t, hi_t = ax_["travel"]
+    seat.notes = [n for n in seat.notes if not n.startswith(("end play", "no axial stop"))]
+    captured = sides | set(near)
+    play = sum(near.values())
+    seat.end_play, seat.limits = 0.0, None
+    if len(captured) == 2 and play <= END_PLAY_MAX + 1e-9:
+        seat.kind = "hinge"
+        if play > 0:
+            seat.notes.append(f"end play {play * 1e3:.2f} mm: it can slide {play * 1e3:.2f} mm along its axis "
+                              "between its stops; simulated as a hinge (the sliding is not simulated)")
+            seat.end_play = float(play)
+        return
+    seat.kind = "cylindrical"
+    if 1 in sides:
+        hi_t = 0.0
+    if -1 in sides:
+        lo_t = 0.0
+    if 1 in near:
+        hi_t = min(hi_t, near[1])
+    if -1 in near:
+        lo_t = max(lo_t, -near[-1])
+    seat.limits = {"min": float(lo_t), "max": float(hi_t)}
+    if len(captured) == 2:
+        seat.notes.append(f"end play {play * 1e3:.2f} mm, over the {END_PLAY_MAX * 1e3:.0f} mm a hinge "
+                          f"allows: it turns and slides {(hi_t - lo_t) * 1e3:.2f} mm along its axis between its stops")
+    else:
+        seat.notes.append("no axial stop on " + ("either side" if not captured else "one side") +
+                          "; it slides along the axis and disengages at the end of the overlap")
+
+
+def _third_party_stops(seats: list["Seat"], raw, grounded: list[str]) -> None:
+    """A moving part's axial stop may be on a THIRD part rigidly tied to the seat's other part (grounded
+    with it, or joined by a fixed seat): a plate on a shoulder screw rests on the base the screw is
+    threaded into. Pairwise recognition missed those and called the seat sliding until it disengaged."""
+    parent: dict[str, str] = {}
+
+    def find(u):
+        while parent.get(u, u) != u:
+            u = parent[u]
+        return u
+
+    def union(u, v):
+        parent[find(u)] = find(v)
+    for g_ in grounded[1:]:
+        union(g_, grounded[0])
+    for st in seats:
+        if st.kind == "fixed":
+            union(st.a, st.b)
+    planes = {frozenset((i, j)): fd for i, j, fd in raw}
+    for st in seats:
+        ctx = getattr(st, "_axial", None)
+        if ctx is None or st.kind not in ("hinge", "cylindrical") or len(ctx["sides"]) == 2:
+            continue
+        ax, b, group = ctx["ax"], st.b, find(st.a)
+        changed = False
+        for key, fd in planes.items():
+            if b not in key:
+                continue
+            (p_,) = tuple(key - {b}) or (b,)
+            if p_ in (st.a, b) or find(p_) != group:
+                continue
+            for f, g in fd["planes"]:
+                if abs(float(np.dot(f.d["n"], ax))) > math.cos(ANG_TOL):
+                    sd = int(np.sign(np.dot(f.d["n"] if f.inst == b else g.d["n"], ax)))
+                    if sd not in ctx["sides"]:
+                        ctx["sides"].add(sd)
+                        changed = True
+            for f, g, gap in fd.get("near", []):
+                if abs(float(np.dot(f.d["n"], ax))) > math.cos(ANG_TOL):
+                    sd = int(np.sign(np.dot(f.d["n"] if f.inst == b else g.d["n"], ax)))
+                    if sd not in ctx["sides"] and gap < ctx["near"].get(sd, math.inf):
+                        ctx["near"][sd] = gap
+                        changed = True
+        if changed:
+            _apply_axial(st)
+
+
 def _thread_pair(f: Face, g: Face):
     """f outer (shaft), g inner hole smaller by the tap-drill margin, coaxial, overlapping -> axis | None."""
     a1, a2 = f.d["ax"], g.d["ax"]
@@ -279,11 +362,9 @@ def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded
             continue
         base = f"{b}/{a}"
         counts[base] = counts.get(base, 0) + 1
-        n = counts[base]
-        s.old_id = base if n == 1 else f"{base}#{n}"
-        canonical(s, (coms or {}).get(b))
+        s._n = counts[base]
+        s.old_id = base if s._n == 1 else f"{base}#{s._n}"
         s.moving, s.other = b, a
-        _stable_id(s, n, coms or {})
         seats.append(s)
     for i, j, bd, f, g in bonded:
         kind = bd.get("kind") or "bonded"
@@ -294,16 +375,17 @@ def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded
             a, b = (i, j) if (di, i) <= (dj, j) else (j, i)
             st = Seat("", a, b, "fixed", Pose(f.d["o"]), faces=[{"instance": f.inst, "face": f.ref},
                                                                  {"instance": g.inst, "face": g.ref}])
-            st.old_id = f"{b}/{a}"
+            st.old_id, st._n = f"{b}/{a}", 1
             st.moving, st.other = b, a
-            _stable_id(st, 1, coms or {})
             seats.append(st)
         st.kind, st.limits, st.end_play = "fixed", None, 0.0
         st.fastened = words
         st.notes.append(words + "; fixed")
-        for al in st.aliases:
-            al["kind"] = "fixed"
     _clamps(seats, raw, notes)
+    _third_party_stops(seats, raw, grounded)
+    for st in seats:
+        canonical(st, (coms or {}).get(st.b))
+        _stable_id(st, st._n, coms or {})
     return seats, notes
 
 
@@ -348,8 +430,6 @@ def _clamps(seats: list[Seat], raw, notes: list[str]) -> None:
                 st.kind, st.limits, st.end_play = "fixed", None, 0.0
                 st.fastened = words
                 st.notes.append(words + "; fixed")
-                for al in st.aliases:
-                    al["kind"] = "fixed"
             th.fastened = words
             notes.append(words)
             break
@@ -431,41 +511,16 @@ def _classify(a: str, b: str, fd: dict) -> Seat | None:
                 sd = int(np.sign(np.dot(f.d["n"] if f.inst == b else g.d["n"], ax)))
                 if sd not in sides:
                     near[sd] = min(near.get(sd, math.inf), gap)
-            captured = sides | set(near)
-            play = sum(near.values())
-            if len(captured) == 2 and play <= END_PLAY_MAX + 1e-9:
-                if play > 0:
-                    seat.notes.append(f"end play {play * 1e3:.2f} mm: it can slide {play * 1e3:.2f} mm along its axis "
-                                      "between its stops; simulated as a hinge (the sliding is not simulated)")
-                    seat.end_play = float(play)
-            else:
-                seat.kind = "cylindrical"
-                # Travel of the MOVING part b along ax (the seat frame's z is ax), from where it sits now.
-                # The shaft's travel relative to the bore, in its own axis coordinate: inside the bore it may
-                # slide until it reaches either end of the bore (a piston); partly in, until it disengages.
-                lo_t = min(0.0, s2[0] - s1[0])
-                hi_t = max(0.0, s2[1] - s1[1])
-                if hi_t - lo_t < 1e-9:
-                    lo_t, hi_t = s2[0] - s1[1], s2[1] - s1[0]
-                if x.inst != b:  # the bore is the moving part: its travel is the shaft's, reversed
-                    lo_t, hi_t = -hi_t, -lo_t
-                # A stop: b's flat face with normal n touching the other part blocks b moving along n.
-                # sides holds sign(n . ax), so +1 blocks +ax travel and -1 blocks -ax travel.
-                if 1 in sides:
-                    hi_t = 0.0
-                if -1 in sides:
-                    lo_t = 0.0
-                if 1 in near:
-                    hi_t = min(hi_t, near[1])
-                if -1 in near:
-                    lo_t = max(lo_t, -near[-1])
-                seat.limits = {"min": float(lo_t), "max": float(hi_t)}
-                if len(captured) == 2:
-                    seat.notes.append(f"end play {play * 1e3:.2f} mm, over the {END_PLAY_MAX * 1e3:.0f} mm a hinge "
-                                      f"allows: it turns and slides {(hi_t - lo_t) * 1e3:.2f} mm along its axis between its stops")
-                else:
-                    seat.notes.append("no axial stop on " + ("either side" if not captured else "one side") +
-                                      "; it slides along the axis and disengages at the end of the overlap")
+            # Travel of the MOVING part b along ax with no stops, from where it sits now: inside the
+            # bore it may slide until it reaches either end (a piston); partly in, until it disengages.
+            lo_t = min(0.0, s2[0] - s1[0])
+            hi_t = max(0.0, s2[1] - s1[1])
+            if hi_t - lo_t < 1e-9:
+                lo_t, hi_t = s2[0] - s1[1], s2[1] - s1[0]
+            if x.inst != b:  # the bore is the moving part: its travel is the shaft's, reversed
+                lo_t, hi_t = -hi_t, -lo_t
+            seat._axial = {"ax": ax, "travel": (lo_t, hi_t), "sides": set(sides), "near": near}
+            _apply_axial(seat)
         if clr > 0:
             seat.notes.append(f"radial clearance {clr * 1e3:.3f} mm (not simulated as play)")
         return seat

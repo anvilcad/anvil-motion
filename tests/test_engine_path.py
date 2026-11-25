@@ -71,7 +71,7 @@ def test_committed_snap_is_what_runs(tmp_path):
                     assert "error" not in await e.call("assembly.instance_set_pose", id="pin", pose=sp)
                     # seats.list follows the engine right away (anvil-ba saw [] until a reload)
                     now = (await c.call("seats.list"))["result"]
-                    assert [x["id"] for x in now] == ["pin/block"], now
+                    assert [x["id"] for x in now] == ["block~pin"] and now[0]["old_id"] == "pin/block", now
                     # a pin in a bore is not an overlap (M15's screen must stay quiet on real tessellations)
                     import time as _t
                     t_ov = _t.perf_counter()
