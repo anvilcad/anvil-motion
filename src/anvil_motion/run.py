@@ -550,7 +550,7 @@ class Run:
         m.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_ENERGY
         d = mujoco.MjData(m)
         mujoco.mj_forward(m, d)
-        sio = {x["id"]: SeatIO(b, x) for s in self.seats for x in [s] + list(s.get("aliases") or [])}
+        sio = {x["id"]: SeatIO(b, x) for s in self.seats for x in [s] + list(s.get("aliases") or []) if not x.get("held")}
         notes: list[str] = (list(c.warnings) + list(c.time_notes)) if c else []
 
         # Default friction (Bogdan: "friction applies like normal"): Coulomb at every seat a
@@ -558,6 +558,8 @@ class Run:
         own = {(a.on, (a.to or {}).get("dof")) for a in (c.applies if c else []) if a.kind == "friction"}
         default_fr = []
         for s in self.seats:
+            if s.get("held"):
+                continue
             mu, src = _seat_mu(s, self.surfaces)
             dofs = {"hinge": ["rot"], "cylindrical": ["rot", "trans"], "slider": ["trans"], "ball": ["rot"]}.get(s["kind"], [])
             for dof in dofs:
@@ -691,7 +693,7 @@ class Run:
         # seat_kept: the seats recognised at the start must still be recognisable from the
         # poses during the run. It caught nothing until a pin fell out of its bore while every
         # other check passed (a wrong limit); it is the guard for that whole class of bug.
-        seat_pairs = {(s_["a"], s_["b"]): s_["id"] for s_ in self.seats if s_["kind"] != "fixed"}
+        seat_pairs = {(s_["a"], s_["b"]): s_["id"] for s_ in self.seats if s_["kind"] != "fixed" and not s_.get("held")}
         lost: dict[str, float] = {}
         kept_every = max(1, int(round(0.1 / dt))) if (self.faces and seat_pairs) else 0
         frame_no = 0

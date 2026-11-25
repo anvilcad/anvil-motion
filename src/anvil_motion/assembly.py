@@ -150,4 +150,10 @@ def load(spec: dict, options: dict | None = None) -> Assembly:
         # instances" as an error and gave up); say what to do instead.
         notes = notes + ["the assembly has no instances yet: place parts with the engine's assembly.instance_add, "
                          "then seat them with seat.suggest"]
-    return Assembly(spec, built, [s.to_dict() for s in seats], int(spec.get("revision", 0)), notes + built.warnings)
+    sdicts = [s.to_dict() for s in seats]
+    for sd, st in zip(sdicts, seats):
+        if st.a in grounded and st.b in grounded:
+            sd["held"] = True  # both parts grounded: no joint in the model (M17), nothing to read or drive
+            for al in sd.get("aliases") or []:
+                al["held"] = True
+    return Assembly(spec, built, sdicts, int(spec.get("revision", 0)), notes + built.warnings)

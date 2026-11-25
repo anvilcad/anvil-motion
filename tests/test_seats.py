@@ -253,6 +253,19 @@ def test_a_seat_between_two_grounded_parts_is_flagged():
     a = load({"instances": [blk, pin], "surfaces": []})
     assert any("both parts are held in place" in w for w in a.warnings), a.warnings
     assert "both parts are held in place" in " ".join(a.seats[0]["notes"])
+    # and a run on it works (it crashed: the seat has no joint), while a study naming it says why it can't
+    import asyncio
+    import pytest
+    from anvil_lang.expr import StudyError
+    from anvil_motion.run import Run, RunOptions
+    from anvil_motion.study import compile_study
+    r = asyncio.run(Run("t", a.built, None, a.seats, [], RunOptions(realtime=False, t_end=0.05), faces=a.faces).execute())
+    assert r["status"] in ("ok", "failed_checks"), r.get("error")
+    sid = a.seats[0]["id"]
+    with pytest.raises(StudyError, match="cannot move"):
+        compile_study({"id": "s", "kind": "motion", "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
+                       "equations": [{"id": "a", "kind": "algebraic", "expr": f"th = angle({sid})"}],
+                       "time": {"end": "0.1 s"}}, a.seat_map, a.instance_ids)
 
 
 def test_end_play_keeps_a_hinge_and_says_so():

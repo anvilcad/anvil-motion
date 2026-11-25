@@ -81,6 +81,9 @@ class Provider(system.Provider):
             if s is None:
                 raise E.StudyError(f"seat {sid!r} does not exist; seats: {', '.join(sorted(self.seats)) or 'none'}",
                                    where=where)
+            if s.get("held"):
+                raise E.StudyError(f"{fn}({sid}): both of this seat's parts are grounded, so it cannot move; "
+                                   "un-ground one of them", where=where)
             ok = {"hinge": {"angle", "omega", "reaction"}, "cylindrical": {"angle", "omega", "pos", "vel", "reaction"},
                   "slider": {"pos", "vel", "reaction"}, "ball": {"reaction"}, "fixed": {"reaction"}}[s["kind"]]
             if fn not in ok:
@@ -267,6 +270,8 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
             sid = a.get("on")
             if sid not in seats:
                 raise E.StudyError(f"{w}: on = {sid!r} is not a seat; seats: {', '.join(sorted(seats)) or 'none'}", where=w)
+            if seats[sid].get("held"):
+                raise E.StudyError(f"{w}: seat {sid} joins two grounded parts, so it cannot move; un-ground one of them", where=w)
             sk = seats[sid]["kind"]
             entry.on = sid
             if kind == "friction":
