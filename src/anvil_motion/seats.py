@@ -70,7 +70,8 @@ class Seat:
                 "fixed": []}[self.kind]
 
     def to_dict(self) -> dict:
-        return {"id": self.id, "a": self.a, "b": self.b, "kind": self.kind, "frame": self.frame.to_dict(),
+        return {"id": self.id, "a": self.a, "b": self.b, "kind": self.kind, "description": describe_seat(self),
+                "frame": self.frame.to_dict(),
                 "freedoms": self.freedoms(), "clearance": self.clearance, "fit": self.fit,
                 "radius": self.radius, "faces": self.faces, "limits": self.limits, "notes": self.notes}
 
@@ -440,3 +441,115 @@ def _snap_best(moving, pose, faces, poses, kinds, along=None):
     if best is None:
         return None
     return best[1], best[2], best[3]
+
+
+# ---------------------------------------------------------------- suggestions (seat.suggest)
+
+def _freedom_words(kind: str) -> str:
+    return {"hinge": "turns", "cylindrical": "turns and slides", "slider": "slides", "ball": "swivels",
+            "fixed": "is held fixed"}.get(kind, kind)
+
+
+def describe_seat(s: "Seat") -> str:
+    """A seat in plain words, for people and for Ask's answers."""
+    # the bore (or socket) the user cut: the shaft's radius plus the clearance
+    r = f"{2 * (s.radius + max(s.clearance, 0.0)) * 1e3:.3g} mm " if s.radius else ""
+    what = {"hinge": f"{r}bore", "cylindrical": f"{r}bore", "ball": f"{r}socket", "slider": "channel",
+            "fixed": "fit"}.get(s.kind, "seat")
+    play = f", {s.clearance * 1e3:.3g} mm play" if s.clearance > 0 else (", press fit" if s.fit == "press" else "")
+    return f"{s.b} {_freedom_words(s.kind)} in {s.a}'s {what}{play}"
+
+
+def suggest(moving: str, faces: dict[str, list[dict]], poses: dict[str, Pose], current: Pose,
+            onto: str | None = None, coms: dict | None = None) -> list[dict]:
+    """Every way `moving` can be seated in or on the others, wherever it is now: each fitting
+    shaft/bore or ball/socket pair gives a pose with the axes aligned (both ways round) and the
+    engagement centred, then slid along the axis until a flat stop sits flush (a pin's head on the
+    block) if one is in reach without disengaging. Each is verified by recognition. Sorted by how
+    little the part has to turn, then move."""
+    from .spatial import quat_mul
+    mine_part = faces.get(moving, [])
+    out = []
+    for other, op in poses.items():
+        if other == moving or (onto and other != onto):
+            continue
+        theirs = world_faces(other, op, faces.get(other, []))
+        mine = world_faces(moving, current, mine_part)
+        for f in mine:
+            for g in theirs:
+                if f.type != g.type or f.type not in ("cylinder", "sphere") or f.d["inner"] == g.d["inner"]:
+                    continue
+                clr = (g.d["r"] - f.d["r"]) if g.d["inner"] else (f.d["r"] - g.d["r"])
+                if not (-PRESS_MAX <= clr <= FIT_MAX):
+                    continue
+                cands = []
+                if f.type == "sphere":
+                    cands.append(Pose(current.p + (g.d["c"] - f.d["c"]), current.q))
+                else:
+                    for d in (g.d["ax"], -g.d["ax"]):
+                        q = _rot_between(f.d["ax"], d)
+                        o_m = f.d["o"]
+                        rot = Pose(o_m, [1, 0, 0, 0]) * Pose([0, 0, 0], q) * Pose(-o_m, [1, 0, 0, 0]) * current
+                        fr = world_faces(moving, rot, [next(x for x in mine_part if x["ref"] == f.ref)])[0]
+                        c_f = fr.d["o"] + fr.d["ax"] * (fr.d["rng"][0] + fr.d["rng"][1]) / 2
+                        c_g = g.d["o"] + g.d["ax"] * (g.d["rng"][0] + g.d["rng"][1]) / 2
+                        cands.append(Pose(rot.p + (c_g - c_f), rot.q))
+                for cand in cands:
+                    fl: list = []
+                    cand = _flush_along_axis(moving, cand, f.ref, faces, poses, other, g, fl)
+                    all_p = {**poses, moving: cand}
+                    grounded = [k for k in poses if k != moving][:1]
+                    seats, _ = recognise(all_p, faces, grounded, coms)
+                    mine_seats = [s for s in seats if moving in (s.a, s.b) and other in (s.a, s.b)]
+                    if not mine_seats:
+                        continue
+                    s = mine_seats[0]
+                    turn = math.degrees(2 * math.acos(min(1.0, abs(float(np.dot(cand.q, current.q))))))
+                    out.append({"onto": other, "pose": cand.to_dict(), "kind": s.kind, "clearance": s.clearance,
+                                "faces": [{"instance": moving, "face": f.ref}, {"instance": other, "face": g.ref}],
+                                "description": describe_seat(s) + (f"; its {fl[0][0]} sits flush on {other}'s {fl[0][1]}" if fl else ""),
+                                "flush": ({"face": fl[0][0], "on": fl[0][1]} if fl else None), "seat": s.to_dict(),
+                                "turn_deg": round(turn, 2), "move_mm": round(float(np.linalg.norm(cand.p - current.p)) * 1e3, 2)})
+    # one per (other, faces, kind, pose rounded): the two directions can land on the same seat
+    seen, uniq = set(), []
+    # a seat held by a flush stop first (a pin resting on its head), then the least turning and moving
+    for c in sorted(out, key=lambda c: (c["flush"] is None, c["turn_deg"], c["move_mm"])):
+        key = (c["onto"], c["faces"][1]["face"], c["kind"], tuple(round(x, 4) for x in c["pose"]["pos"]))
+        if key not in seen:
+            seen.add(key)
+            uniq.append(c)
+    return uniq
+
+
+def _flush_along_axis(moving: str, pose: Pose, shaft_ref: str, faces, poses, other: str, g: "Face",
+                      found: list | None = None) -> Pose:
+    """Slide along the bore's axis until a flat face of the moving part sits flush on one of the
+    other part's (normals opposed, both along the axis), choosing the smallest slide that keeps the
+    shaft engaged. No such pair: the pose is returned unchanged."""
+    if g.type != "cylinder":
+        return pose
+    ax = g.d["ax"]
+    mine = world_faces(moving, pose, faces.get(moving, []))
+    theirs = world_faces(other, poses[other], faces.get(other, []))
+    shaft = next((x for x in mine if x.ref == shaft_ref), None)
+    best = None
+    for f in mine:
+        if f.type != "plane" or abs(float(np.dot(f.d["n"], ax))) < math.cos(ANG_TOL):
+            continue
+        for h in theirs:
+            if h.type != "plane" or float(np.dot(f.d["n"], h.d["n"])) > -math.cos(ANG_TOL):
+                continue
+            shift = float(np.dot(h.d["o"] - f.d["o"], ax))  # slide along ax that makes them coplanar
+            moved = Pose(pose.p + shift * ax, pose.q)
+            f2 = world_faces(moving, moved, [next(x for x in faces[moving] if x["ref"] == f.ref)])[0]
+            if not _plane_contact(f2, h):
+                continue
+            if shaft is not None:
+                sh = world_faces(moving, moved, [next(x for x in faces[moving] if x["ref"] == shaft_ref)])[0]
+                if _cyl_pair(sh, g) is None and _cyl_pair(g, sh) is None:
+                    continue  # that slide pulls the shaft out of the bore
+            if best is None or abs(shift) < abs(best[0]):
+                best = (shift, moved, f.ref, h.ref)
+    if best and found is not None:
+        found.append((best[2], best[3]))
+    return best[1] if best else pose

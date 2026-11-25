@@ -90,3 +90,17 @@ def test_server_round_trip(tmp_path):
                 err = await c.call("nope.method")
                 assert err["error"]["data"]["kind"] == "not_supported"
     asyncio.run(main())
+
+
+def test_empty_assembly_is_not_an_error(tmp_path):
+    async def main():
+        svc = Service(None, tmp_path / "runs")
+        port = free_port()
+        async with serve(svc.connection, "127.0.0.1", port):
+            async with connect(f"ws://127.0.0.1:{port}") as ws:
+                c = Client(ws)
+                r = await c.call("assembly.load", spec={"instances": [], "surfaces": []})
+                assert "result" in r, r
+                assert r["result"]["seats"] == [] and any("no instances yet" in w for w in r["result"]["warnings"])
+                assert (await c.call("seats.list"))["result"] == []
+    asyncio.run(main())

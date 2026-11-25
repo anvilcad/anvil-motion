@@ -57,4 +57,9 @@ def load(spec: dict, options: dict | None = None) -> Assembly:
                   "instances": [{**i, "grounded": i["id"] in grounded} for i in insts],
                   "joints": joints_for_model(seats)}
     built = build(model_spec, options)
+    if not insts:
+        # An empty assembly is where every project starts: not an error (Ask got "assembly has no
+        # instances" as an error and gave up); say what to do instead.
+        notes = notes + ["the assembly has no instances yet: place parts with the engine's assembly.instance_add, "
+                         "then seat them with seat.suggest"]
     return Assembly(spec, built, [s.to_dict() for s in seats], int(spec.get("revision", 0)), notes + built.warnings)

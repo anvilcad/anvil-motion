@@ -75,6 +75,7 @@ class Service:
             "seats.list": self.seats_list,
             "surfaces.list": self.surfaces_list,
             "place.preview": self.place_preview,
+            "seat.suggest": self.seat_suggest,
             "drag": self.drag,
             "motion.study_validate": self.study_validate,
             "run.start": self.run_start,
@@ -224,6 +225,30 @@ class Service:
                        freedoms=[f for s in mine for f in s.freedoms()],
                        seats=[s.to_dict() for s in mine])
         out["ms"] = 1e3 * (time.perf_counter() - t0)
+        return out
+
+    async def seat_suggest(self, instance: str, onto: str | None = None, revision: int | None = None) -> dict:
+        """Every way `instance` can be seated in or on the others, wherever it is now (Ask and the app:
+        "put the pin in the bore"). Each suggestion: {onto, pose, kind, clearance, description, flush,
+        faces, seat, turn_deg, move_mm}; commit a chosen pose with the engine's assembly.instance_set_pose."""
+        t0 = time.perf_counter()
+        await self.refresh(revision)
+        asm = self.need()
+        insts = {i["id"]: i for i in asm.spec.get("instances", [])}
+        if instance not in insts:
+            raise RpcError("validation", f"no instance {instance!r}; instances: {', '.join(sorted(insts)) or 'none'}")
+        if onto is not None and onto not in insts:
+            raise RpcError("validation", f"no instance {onto!r} to seat onto")
+        from .seats import suggest
+        faces = {k: v.get("faces") or [] for k, v in insts.items()}
+        poses = {k: Pose.from_dict(v.get("pose")) for k, v in insts.items() if k != instance}
+        cur = Pose.from_dict(insts[instance].get("pose"))
+        coms = {k: Pose.from_dict(v.get("pose")).apply(v.get("com", [0, 0, 0])) for k, v in insts.items()}
+        sug = await asyncio.to_thread(suggest, instance, faces, poses, cur, onto, coms)
+        out = {"instance": instance, "suggestions": sug, "revision": asm.revision, "ms": 1e3 * (time.perf_counter() - t0)}
+        if not sug:
+            out["detail"] = (f"nothing {instance} has fits anything{' on ' + onto if onto else ''}: a seat needs a shaft "
+                             "in a bore (radial play 0-0.5 mm) or a ball in a socket; check the two radii")
         return out
 
     async def drag(self, instance: str, target_pose: dict, revision: int | None = None, grab: list | None = None) -> dict:

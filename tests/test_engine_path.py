@@ -59,10 +59,12 @@ def test_committed_snap_is_what_runs(tmp_path):
                     await c.call("motion.hello", client="test")
                     r = (await c.call("assembly.load", engine=eurl))["result"]
                     assert r["seats"] == []  # as saved: the pin sits beside the block
-                    pv = (await c.call("place.preview", instance="pin",
-                                       pose={"pos": [0.002, 0.001, -0.007], "quat": [1, 0, 0, 0]}))["result"]
-                    assert pv["snapped_pose"] is not None
-                    sp = pv["snapped_pose"]
+                    # Ask's way: no pose guessed; motion suggests the seats from where the pin is now
+                    sg = (await c.call("seat.suggest", instance="pin"))["result"]
+                    assert sg["suggestions"], sg
+                    best = sg["suggestions"][0]
+                    print(f"\nseat.suggest: {best['description']} ({sg['ms']:.0f} ms)")
+                    sp = best["pose"]
                     assert abs(sp["pos"][0]) < 1e-9 and abs(sp["pos"][2] + 0.010) < 1e-9, sp
                     # the app commits the snapped pose to the engine, then plays
                     assert "error" not in await e.call("assembly.instance_set_pose", id="pin", pose=sp)

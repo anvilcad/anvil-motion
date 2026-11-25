@@ -90,8 +90,6 @@ def _num(v: Any, where: str) -> float:
 def build(asm: dict, options: dict | None = None) -> Built:
     options = options or {}
     insts = {i["id"]: i for i in asm.get("instances", [])}
-    if not insts:
-        raise AssemblyError("assembly has no instances")
     joints = asm.get("joints", [])
     warnings: list[str] = []
     for j in joints:
@@ -106,7 +104,7 @@ def build(asm: dict, options: dict | None = None) -> Built:
 
     rest = {k: Pose.from_dict(v.get("pose")) for k, v in insts.items()}
     grounded = [k for k, v in insts.items() if v.get("grounded")]
-    if not grounded:
+    if not grounded and insts:
         # The first instance is grounded by default (the app's rule, too).
         grounded = [next(iter(insts))]
         warnings.append(f"no instance grounded; grounding {grounded[0]}")

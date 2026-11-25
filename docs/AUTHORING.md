@@ -34,7 +34,29 @@ There is no servo class to call.
 }
 ```
 
-## Step 1: find the seats
+## Step 0: place and seat the parts
+
+A new assembly is empty: `assembly.load` answers with no seats and a hint, not an
+error. To build one:
+
+1. **Add the parts:** the engine's `assembly.instance_add {part, pose?, grounded?}`,
+   once per part. The first one is grounded (the frame, the base).
+2. **Seat each moving part:** motion's
+   `seat.suggest {instance, onto?}`. Don't guess a pose. It lists every way the
+   part fits into or onto the others, wherever it is now:
+   `[{onto, pose, kind, clearance, description, flush, ...}]`, best first (held
+   by a flush stop, then the least turning). `description` is plain words, e.g.
+   "pin turns and slides in block's 10 mm bore, 0.05 mm play; its e2.bottom sits
+   flush on block's e1.top".
+3. **Commit the chosen suggestion's pose** with the engine's
+   `assembly.instance_set_pose {id, pose}`.
+4. **Confirm:** `seats.list` (each seat has a `description`). Tell the user what
+   moves and how, in those words.
+
+**No suggestions** means no shaft fits a bore (radial play 0-0.5 mm) and no ball
+fits a socket. Check the two radii: a seat is a fit, not a guess.
+
+
 
 Call `seats.list` (or read `assembly.load`'s reply). Each seat has an id
 `"<moving>/<other>"` (e.g. `arm/block`), a `kind` (hinge, cylindrical, slider,

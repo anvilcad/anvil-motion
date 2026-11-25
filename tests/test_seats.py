@@ -184,3 +184,18 @@ def test_an_unseated_part_that_falls_is_asked_about():
     res = asyncio.run(Run("t", asm.built, None, asm.seats, [], RunOptions(realtime=False, t_end=0.5), faces=asm.faces).execute())
     fp = next(c for c in res["checks"] if c["name"] == "free_parts")
     assert fp["status"] == "warn" and "pin isn't seated in anything and fell 1.2" in fp["detail"], fp
+
+
+def test_suggest_seats_a_pin_from_anywhere():
+    """Ask's case: the pin is nowhere near the block (and tilted); suggest finds the seat anyway."""
+    from anvil_motion.engine import normalise_faces
+    from anvil_motion.seats import suggest
+    faces = {"block": normalise_faces(ENGINE_BLOCK), "pin": normalise_faces(ENGINE_PIN)}
+    far = Pose([0.3, -0.2, 0.1], axis_angle_quat([1, 0, 0], math.radians(70)))
+    sug = suggest("pin", faces, {"block": Pose()}, far)
+    assert sug, "no suggestion"
+    best = sug[0]
+    print("\\nsuggestions:", [(c["description"], c["turn_deg"], c["move_mm"]) for c in sug])
+    assert best["kind"] == "cylindrical" and "bore" in best["description"]
+    # one of them is the head-down, flush seat we know: z = -0.010, upright
+    assert any(abs(c["pose"]["pos"][2] + 0.010) < 1e-9 and abs(c["pose"]["pos"][0]) < 1e-9 for c in sug), sug
