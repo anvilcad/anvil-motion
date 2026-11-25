@@ -83,6 +83,13 @@ show them as names in the UI text you write; say "the arm's pivot".
   is +y, so lifting the paddle tip is a **negative** angle.
 - Write the sign into an equation comment, not into your head.
 
+**Clearance over a seat's range** (before writing any study):
+`seat.clearance {seat, from, to, steps?}`, e.g. `{"seat": "shin~thigh", "from": "0 deg", "to": "120 deg"}`.
+It sets that seat to each value, holding every other joint, and measures the smallest distance between
+the parts it moves and everything else. `first_contact` is the exact value where they first touch
+(bisected between samples), `min` the closest approach, `summary` plain words. It measures the collision
+shapes, so anything under about 1 mm is "touching or nearly", not a margin.
+
 ## Step 2: quantities and equations
 
 - `algebraic`: `name = expression`, evaluated every step in dependency order.

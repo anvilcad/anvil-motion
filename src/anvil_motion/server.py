@@ -79,6 +79,7 @@ class Service:
             "surfaces.list": self.surfaces_list,
             "place.preview": self.place_preview,
             "seat.suggest": self.seat_suggest,
+            "seat.clearance": self.seat_clearance,
             "drag": self.drag,
             "motion.study_validate": self.study_validate,
             "run.start": self.run_start,
@@ -339,6 +340,43 @@ class Service:
                        freedoms=[f for s in mine for f in s.freedoms()],
                        seats=[s.to_dict() for s in mine])
         out["ms"] = 1e3 * (time.perf_counter() - t0)
+        return out
+
+    async def seat_clearance(self, seat: str, to: Any = None, steps: int = 121, revision: int | None = None,
+                             **kw) -> dict:
+        """exo-trial M18: the smallest clearance between the parts a seat moves and everything else, swept
+        over [from, to] (SI numbers, or text with units: "120 deg"; default: the seat's limits)."""
+        from .clearance import swept_clearance
+        frm = kw.pop("from", None)
+        if kw:
+            raise RpcError("validation", f"seat.clearance: unknown parameters {sorted(kw)}")
+        t0 = time.perf_counter()
+        await self.refresh(revision)
+        notes = await self._await_collision(self.s)
+        asm = self.need()
+        st = asm.seat_map.get(seat)
+        if st is None:
+            raise RpcError("validation", f"no seat {seat!r}; seats: {', '.join(s['id'] for s in asm.seats) or 'none'}")
+
+        def si(v, what):
+            if v is None:
+                lim = st.get("limits") or {}
+                if what in lim:
+                    return float(lim[what])
+                raise RpcError("validation", f"seat.clearance: give {'from' if what == 'min' else 'to'} "
+                                             f"(seat {seat} has no {what} limit), e.g. \"0 deg\" .. \"120 deg\"")
+            if isinstance(v, (int, float)):
+                return float(v)
+            from anvil_lang import units as U
+            q = U.quantity(str(v))
+            return float(q.to_base_units().magnitude)
+        lo, hi = si(frm, "min"), si(to, "max")
+        try:
+            out = await asyncio.to_thread(swept_clearance, asm.built, st, asm.seats, lo, hi, int(steps))
+        except ValueError as e:
+            raise RpcError("validation", str(e)) from e
+        out["notes"] = notes + [w for w in asm.warnings if "convex hull" in w]
+        out["ms"] = round(1e3 * (time.perf_counter() - t0), 1)
         return out
 
     async def seat_suggest(self, instance: str, onto: str | None = None, revision: int | None = None) -> dict:
