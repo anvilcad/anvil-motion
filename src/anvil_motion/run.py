@@ -1153,15 +1153,5 @@ def _seat_mu(seat: dict, surfaces: list[dict]) -> tuple[float | None, str]:
 
 
 def write_run(dirpath: Path, result: dict) -> None:
-    """series.json and poses.bin: [header length u32][JSON header][float32 t, pos3, quat4 per instance]."""
-    dirpath.mkdir(parents=True, exist_ok=True)
-    insts, poses, ts = result["_poses"]
-    body = {k: v for k, v in result.items() if not k.startswith("_")}
-    (dirpath / "series.json").write_text(json.dumps(body))
-    hdr = json.dumps({"instances": insts, "frames": int(len(ts)), "layout": "t, then pos[3] quat[4] per instance",
-                      "dtype": "float32-le"}).encode()
-    with open(dirpath / "poses.bin", "wb") as f:
-        f.write(len(hdr).to_bytes(4, "little"))
-        f.write(hdr)
-        if len(ts):
-            f.write(np.column_stack([ts, poses]).astype("<f4").tobytes())
+    from .records import write_run as _w
+    _w(dirpath, result)

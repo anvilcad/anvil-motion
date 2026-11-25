@@ -446,6 +446,30 @@ class Service:
         self._spare = self._spawn_child()
         return proc, conn
 
+    def _disk_check(self, runs_dir, c, spec: dict, duration: float | None) -> list[str]:
+        """exo-trial batch 12: recorded runs filled the root disk with no warning. Refuse a run whose
+        record cannot fit; warn when a project's runs pass PROJECT_RUNS_WARN."""
+        from .records import PROJECT_RUNS_WARN, dir_bytes, free_bytes, human, projected_bytes
+        if not runs_dir:
+            return []
+        if c is not None:
+            steps = sum(int(round((t1 - t0) / dt)) for (t0, (t1, dt)) in
+                        zip([0.0] + [g[0] for g in c.grid[:-1]], c.grid)) if c.grid else int(round(c.t_end / c.dt))
+            nser = len(c.series())
+        else:
+            steps, nser = int((duration or 5.0) / 1e-3), 0
+        need = projected_bytes(steps, len(spec.get("instances", [])), nser)
+        free = free_bytes(Path(runs_dir))
+        if free is not None and need > free:
+            raise RpcError("runtime", f"not enough disk space to record this run: it needs about {human(need)}, "
+                                      f"{human(free)} is free where runs are recorded ({runs_dir}). Free space, or "
+                                      "remove old runs with: anvil-motion runs prune --keep N")
+        total = dir_bytes(Path(runs_dir)) if Path(runs_dir).exists() else 0
+        if total > PROJECT_RUNS_WARN:
+            return [f"this project's recorded runs take {human(total)} ({runs_dir}); list them with "
+                    "`anvil-motion runs list` and remove old ones with `anvil-motion runs prune`"]
+        return []
+
     def _not_draining(self) -> None:
         if self.draining:
             raise RpcError("runtime", "motiond is restarting; try again in a few seconds")
@@ -493,6 +517,7 @@ class Service:
         opts = RunOptions(realtime=realtime or interactive, t_end=duration if (duration and not c) else None,
                           interactive=interactive, replay=replay)
         runs_dir = sess.runs_dir or (self.runs_root / "unsaved" if self.runs_root else None)
+        disk_warnings = await asyncio.to_thread(self._disk_check, runs_dir, c, built.spec, duration)
         job = {"run_id": run_id, "spec": spec_run, "model_opts": model_opts, "study": st, "overrides": overrides,
                "surfaces": spec_run.get("surfaces", []), "runs_dir": str(runs_dir) if runs_dir else None,
                "opts": {k: getattr(opts, k) for k in ("realtime", "frame_hz", "record_every", "dt", "t_end", "exchange",
@@ -537,7 +562,7 @@ class Service:
         return {"run_id": run_id, "series": c.series() if c else [], "t_end": t_end, "controls": controls,
                 "condition_parameters": _condition_parameters(st),
                 "board_inputs": board_inputs,
-                "replaying": replay_inputs, "inputs_replayed": len(replay or [])}
+                "replaying": replay_inputs, "inputs_replayed": len(replay or []), "warnings": disk_warnings}
 
     async def _board_inputs(self, couple: dict) -> list:
         """The emulated board's drivable parts (circuits sim.inputs), for the app's control panel."""
@@ -609,13 +634,22 @@ class Service:
                     raise RpcError("validation", f"run {run_id} is still running")
                 raise RpcError("validation", f"no run {run_id!r}")
             return res
-        return {k: v for k, v in e["result"].items() if not k.startswith("_")}
+        out = {k: v for k, v in e["result"].items() if not k.startswith("_")}
+        d = e.get("runs_dir")
+        if d and (Path(d) / run_id).is_dir():
+            from .records import dir_bytes
+            out["disk"] = {"bytes": dir_bytes(Path(d) / run_id), "path": str(Path(d) / run_id)}
+        return out
 
     def _load_recorded(self, run_id: str) -> dict | None:
+        from .records import dir_bytes, read_result
         d = self.s.runs_dir
-        if d and (d / run_id / "series.json").exists():
-            return json.loads((d / run_id / "series.json").read_text())
-        return None
+        if not d or not (d / run_id).is_dir():
+            return None
+        res = read_result(d / run_id)
+        if res is not None:
+            res["disk"] = {"bytes": dir_bytes(d / run_id), "path": str(d / run_id)}
+        return res
 
     def _poses_of(self, run_id: str) -> dict | None:
         """The run's result with its poses, read from the recording (the run executed in a child)."""
@@ -686,15 +720,13 @@ class Service:
         return {"ok": True, "duration_wall_s": float(ts[-1] - from_t) / speed if len(ts) else 0.0}
 
     async def run_list(self) -> list:
+        from .records import list_runs
         out = {}
         d = self.s.runs_dir
         if d and d.exists():
-            for p in sorted(d.iterdir()):
-                f = p / "series.json"
-                if f.exists():
-                    r = json.loads(f.read_text())
-                    out[p.name] = {"run_id": p.name, "status": r.get("status"), "duration_s": r.get("duration_s"),
-                                   "frames": r.get("frames"), "started": p.name[1:16]}
+            for r in await asyncio.to_thread(list_runs, d):
+                out[r["run_id"]] = {"run_id": r["run_id"], "status": r["status"], "duration_s": r["duration_s"],
+                                    "study": r["study"], "bytes": r["bytes"], "started": r["run_id"][1:16]}
         for rid, e in self.runs.items():
             if e["session"] is self.s:
                 r = e["result"] or {}
@@ -955,14 +987,9 @@ class RunHandle:
 
 
 def load_poses(path: Path):
-    """poses.bin (run.write_run) -> (instances, poses float32 [n, 7*k], times float32 [n])."""
-    import numpy as np
-    raw = path.read_bytes()
-    n = int.from_bytes(raw[:4], "little")
-    hdr = json.loads(raw[4:4 + n])
-    insts = hdr["instances"]
-    data = np.frombuffer(raw[4 + n:], "<f4").reshape(-1, 1 + 7 * len(insts)) if len(raw) > 4 + n else np.zeros((0, 1 + 7 * len(insts)), np.float32)
-    return insts, data[:, 1:], data[:, 0]
+    """poses.bin -> (instances, poses float32 [n, 7*k], times float32 [n])."""
+    from .records import read_poses
+    return read_poses(path.parent)
 
 
 def _condition_parameters(study: dict | None) -> list[dict]:

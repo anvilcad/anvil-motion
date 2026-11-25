@@ -27,7 +27,20 @@ def main(argv: list[str] | None = None) -> int:
     st = sub.add_parser("status", help="is the running service busy? exit 0 idle, 3 busy, 1 not reachable")
     st.add_argument("--url", default="ws://127.0.0.1:7881")
     st.add_argument("--json", action="store_true")
+    rn = sub.add_parser("runs", help="recorded runs: list them with their size, or prune old ones")
+    rsub = rn.add_subparsers(dest="runs_cmd", required=True)
+    rl = rsub.add_parser("list", help="every recorded run, oldest first, with size and date")
+    rl.add_argument("target", nargs="?", default=".", help="a .anvil.json project, its directory, or a runs directory")
+    rl.add_argument("--json", action="store_true")
+    rp = rsub.add_parser("prune", help="delete old recorded runs (shows what it would delete, then asks)")
+    rp.add_argument("target", nargs="?", default=".")
+    rp.add_argument("--keep", type=int, help="keep the newest N runs of each project")
+    rp.add_argument("--older-than", help="delete runs older than this, e.g. 7d, 12h, 30m")
+    rp.add_argument("--dry-run", action="store_true", help="only show what would be deleted")
+    rp.add_argument("--yes", action="store_true", help="do not ask (needed without a terminal)")
     a = ap.parse_args(argv)
+    if a.cmd == "runs":
+        return _runs(a)
     if a.cmd == "serve":
         from .server import run as serve
         try:
@@ -105,6 +118,63 @@ def _status(url: str, as_json: bool) -> int:
             print(f"  sweep {w['sweep_id']}: {w['done']}/{w['of']} points")
     return 3 if st["busy"] else 0
 
+
+
+
+def _runs(a) -> int:
+    """Exit codes: 0 done (or nothing to do), 1 refused or declined, 2 usage."""
+    import shutil
+    import time as _t
+    from .records import human, list_runs, parse_age, prune_plan, runs_dirs
+    dirs = [d for d in runs_dirs(Path(a.target)) if d.is_dir()]
+    if not dirs:
+        print(f"no recorded runs under {a.target}", file=sys.stderr)
+        return 0
+    if a.runs_cmd == "list":
+        rows = []
+        for d in dirs:
+            runs = list_runs(d)
+            rows += [{**r, "dir": str(d)} for r in runs]
+            if not a.json:
+                total = sum(r["bytes"] for r in runs)
+                print(f"{d}: {len(runs)} runs, {human(total)}")
+                for r in runs:
+                    print(f"  {r['run_id']:28s} {_t.strftime('%Y-%m-%d %H:%M', _t.localtime(r['mtime']))}  "
+                          f"{human(r['bytes']):>9s}  {r['status'] or '?':14s} {r['study'] or ''}")
+        if a.json:
+            print(json.dumps(rows))
+        return 0
+    if a.keep is None and a.older_than is None:
+        print("prune: say what to remove: --keep N and/or --older-than AGE", file=sys.stderr)
+        return 2
+    try:
+        age = parse_age(a.older_than) if a.older_than else None
+    except ValueError as e:
+        print(f"prune: {e}", file=sys.stderr)
+        return 2
+    plan = []
+    for d in dirs:
+        plan += prune_plan(list_runs(d), a.keep, age)
+    if not plan:
+        print("nothing to delete")
+        return 0
+    total = sum(r["bytes"] for r in plan)
+    print(f"would delete {len(plan)} recorded runs, {human(total)}:")
+    for r in plan:
+        print(f"  {r['path']}  {human(r['bytes'])}  {_t.strftime('%Y-%m-%d %H:%M', _t.localtime(r['mtime']))}")
+    if a.dry_run:
+        return 0
+    if not a.yes:
+        if not sys.stdin.isatty():
+            print("not deleting: no terminal to confirm on; run again with --yes", file=sys.stderr)
+            return 1
+        if input(f"delete these {len(plan)} runs? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("nothing deleted")
+            return 1
+    for r in plan:
+        shutil.rmtree(r["path"])
+    print(f"deleted {len(plan)} runs, freed {human(total)}")
+    return 0
 
 if __name__ == "__main__":
     sys.exit(main())

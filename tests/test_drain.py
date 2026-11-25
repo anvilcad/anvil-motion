@@ -61,7 +61,8 @@ def test_sigterm_drains(tmp_path):
         batch, live, done = asyncio.run(main())
         assert done[batch] == "ok", done  # the batch run finished during the drain
         assert done[live] == "interrupted", done
-        rec = json.loads((tmp_path / "rec" / live / "series.json").read_text())
+        from anvil_motion.records import read_result
+        rec = read_result(tmp_path / "rec" / live)
         assert rec["status"] == "interrupted" and any("service restart" in n for n in rec["notes"]), rec["notes"]
         assert proc.wait(30) == 0
         print("\ndrain: batch ok, live interrupted and recorded; new work refused while draining")
