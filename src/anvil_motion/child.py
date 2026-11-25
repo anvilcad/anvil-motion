@@ -39,8 +39,11 @@ def child_main(conn) -> None:
         import cantera  # noqa: F401
     except Exception:  # chemistry is optional for most runs
         pass
-    conn.send(("ready",))
-    msg = conn.recv()
+    try:
+        conn.send(("ready",))
+        msg = conn.recv()
+    except (EOFError, OSError):  # the spare's service went away before giving it a job
+        return
     if not msg or msg[0] != "job":
         return
     prof = os.environ.get("ANVIL_MOTION_PROFILE")  # a directory: write a cProfile of each run there

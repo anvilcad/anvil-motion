@@ -65,6 +65,11 @@ def test_sigterm_drains(tmp_path):
         assert rec["status"] == "interrupted" and any("service restart" in n for n in rec["notes"]), rec["notes"]
         assert proc.wait(30) == 0
         print("\ndrain: batch ok, live interrupted and recorded; new work refused while draining")
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+        print("service output:\n" + (proc.stdout.read() or "")[-3000:])
+        raise
     finally:
         if proc.poll() is None:
             proc.kill()

@@ -155,7 +155,9 @@ class Service:
         pending = [e["task"] for e in list(self.runs.values()) + list(self.sweeps.values())
                    if e.get("task") is not None and not e["task"].done()]
         if pending:
-            await asyncio.wait(pending, timeout=10)
+            done_, left = await asyncio.wait(pending, timeout=10)
+            if left:
+                print(f"anvil-motion: {len(left)} run tasks did not finish in 10 s", flush=True)
 
     async def assembly_load(self, spec: dict | None = None, spec_file: str | None = None, engine: str | None = None,
                             project: str | None = None, runs_dir: str | None = None) -> dict:
@@ -458,7 +460,15 @@ class Service:
         self.runs[run_id] = entry
 
         async def go():
+            try:
+                await _go()
+            except BaseException:
+                traceback.print_exc()
+                raise
+
+        async def _go():
             res = await handle.done
+            print(f"anvil-motion: run {run_id} {res.get('status')}", flush=True)
             await handle.flushed()
             res["conditions"] = conditions or []
             if handle.peak_mb:
