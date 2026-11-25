@@ -287,10 +287,19 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
         applies.append(entry)
 
     tb = study.get("time") or {}
+    # Unknown keys are refused, never ignored (the engine once ignored "dt" in lumped studies, and
+    # motion silently ignored "steps"): a time block means exactly what it says or it is an error.
+    extra = sorted(set(tb) - {"end", "dt"})
+    if extra:
+        hint = "; motion steps at a fixed dt: give dt (e.g. \"0.5 ms\"), the step count is end/dt" if "steps" in extra else ""
+        raise E.StudyError(f"time: unknown key{'s' if len(extra) > 1 else ''} {', '.join(extra)}; a motion study's time "
+                           f"block takes end and dt{hint}", where="time")
     t_end = float(_si_q(tb.get("end", "5 s"), sysm.pparams, "time.end").magnitude)
     dt = float(_si_q(tb.get("dt", "1 ms"), sysm.pparams, "time.dt").magnitude)
     if not (1e-5 <= dt <= 0.01):
         raise E.StudyError(f"time.dt = {dt} s; use 10 us .. 10 ms", where="time")
+    if t_end <= 0:
+        raise E.StudyError(f"time.end = {t_end} s; it must be positive", where="time")
     mets = []
     for k, mt in enumerate(study.get("metrics") or []):
         mets.append({"name": mt if isinstance(mt, str) else mt.get("name", mt["expr"]),

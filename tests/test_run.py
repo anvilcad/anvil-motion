@@ -96,3 +96,19 @@ def test_friction_from_a_static_only_record():
     res = run(load(spec), t_end=0.2)
     note = next((n for n in res["notes"] if "Coulomb friction" in n), "")
     assert "mu = 0.19" in note and "static coefficient used as kinetic" in note, res["notes"]
+
+
+def test_time_dt_is_honoured_and_unknown_time_keys_refused():
+    import pytest
+    from anvil_lang.expr import StudyError
+    asm = load(arm_spec())
+    for dt, steps in (("1 ms", 100), ("0.5 ms", 200), ("0.25 ms", 400)):
+        st = {**SERVO, "time": {"end": "0.1 s", "dt": dt}, "requirements": []}
+        c = compile_study(st, asm.seat_map, asm.instance_ids)
+        res = asyncio.run(Run("t", load(arm_spec()).built, c, asm.seats, [], RunOptions(realtime=False)).execute())
+        assert res["frames"] == steps and abs(res["dt"] - float(dt.split()[0]) * 1e-3) < 1e-15, (dt, res["frames"])
+        assert abs(res["duration_s"] - 0.1) < 1e-9
+    with pytest.raises(StudyError, match="unknown key steps.*give dt"):
+        compile_study({**SERVO, "time": {"end": "0.1 s", "steps": 500}}, asm.seat_map, asm.instance_ids)
+    with pytest.raises(StudyError, match="unknown key"):
+        compile_study({**SERVO, "time": {"end": "0.1 s", "dt": "1 ms", "solver": "rk4"}}, asm.seat_map, asm.instance_ids)
