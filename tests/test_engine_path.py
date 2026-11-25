@@ -40,6 +40,7 @@ def test_committed_snap_is_what_runs(tmp_path):
     shutil.copy(FIX, proj)
     eport = free_port()
     eng = subprocess.Popen([ENGINE, "serve", "--port", str(eport), "--project", str(proj)],
+                           env={**os.environ, "ANVIL_DATA": str(tmp_path / "engine-data")},
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(100):

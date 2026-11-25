@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# test-engine.sh [COMMIT]: a private anvil engine for tests/test_engine_path.py, pinned to the
-# commit the app runs against (default below), in a worktree outside the anvil checkout.
-# Prints the anvil-engine binary path; export it as ANVIL_ENGINE_BIN.
+# test-engine.sh [COMMIT]: the anvil engine for tests/test_engine_path.py. Without COMMIT, the
+# ownbox-INSTALLED engine (what users run, and no 1 GB checkout to keep); with COMMIT, a private
+# worktree pinned to it, outside the anvil checkout.
+# Prints the anvil-engine binary path; export it as ANVIL_ENGINE_BIN. The test runs it with its own
+# --project and ANVIL_DATA in a temporary directory, so the installed engine's data is not touched.
 set -euo pipefail
+installed=${OWNBOX_TOOLS:-$HOME/.local/share/ownbox/tools}/anvil/engine/.venv/bin/anvil-engine
+if [ -z "${1:-}" ] && [ -x "$installed" ]; then echo "$installed"; exit 0; fi
 commit=${1:-2facf67}
 anvil=${ANVIL_REPO:-$HOME/data/anvil}
 root=${ANVIL_MOTION_TEST_ENGINES:-${XDG_CACHE_HOME:-$HOME/.cache}/anvil-motion/engines}
