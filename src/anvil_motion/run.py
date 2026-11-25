@@ -1040,9 +1040,10 @@ class Run:
             arrays = {n: arr[:, k] for k, n in enumerate(names)}
             arrays.update(c.values)
             from anvil_lang.expr import StudyError
+            units = {s_["name"]: s_["unit"] for s_ in c.series() if s_.get("unit")}  # dimension-checks a literal side
             for r in c.requirements:
                 try:
-                    ok, detail = eval_requirement(r["expr"], arrays)
+                    ok, detail = eval_requirement(r["expr"], arrays, units=units)
                     from .study import lhs_unit
                     reqs.append({"name": r["name"], "expr": r["text"], "status": "pass" if ok else "fail", "detail": detail,
                                  "value": float(detail.split(" ")[0]), "unit": lhs_unit(r["expr"], c.symtab)})
@@ -1096,8 +1097,9 @@ def _seat_probe(d, built: Built, faces: dict, pairs: dict, lost: dict, t: float)
 
 
 def _compare(name: str, main: dict, other: dict, keys: list[str], t_win: float, how: str, cost_s: float) -> dict:
-    """Worst difference of the declared outputs between two runs over [0, t_win], as a
-    fraction of each output's range in the main run; fails above 1 %."""
+    """Worst difference of the declared outputs between two runs over [0, t_win], as a fraction
+    of each output's largest magnitude over both runs (anvil-lang's relative_change_series, the
+    measure the engine uses too); fails above 1 %."""
     worst, worst_key = -1.0, None
     for k in keys:
         a, b = main.get(k), other.get(k)
@@ -1108,9 +1110,9 @@ def _compare(name: str, main: dict, other: dict, keys: list[str], t_win: float, 
         m = ta <= t_win - 1e-12
         if not m.any():
             continue
-        vb_i = np.interp(ta[m], tb, vb)
-        scale = max(float(np.ptp(va[m])), float(np.max(np.abs(va[m]))), 1e-12)
-        e = float(np.max(np.abs(va[m] - vb_i))) / scale
+        from anvil_lang.convergence import relative_change_series  # one measure with the engine (F22)
+        mb = tb <= t_win + 1e-12
+        e = float(relative_change_series(ta[m], va[m], tb[mb], vb[mb]))
         if e > worst:
             worst, worst_key = e, k
     if worst_key is None:
