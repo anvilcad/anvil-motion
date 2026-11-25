@@ -111,13 +111,23 @@ def load(spec: dict, options: dict | None = None) -> Assembly:
     grounded = [i["id"] for i in insts if i.get("grounded")] or ([insts[0]["id"]] if insts else [])
     coms = {i["id"]: poses[i["id"]].apply(i.get("com", [0, 0, 0])) for i in insts}
     seats, notes = recognise(poses, faces, grounded, coms)
+    # M17: a seat between two grounded parts can never move; say so instead of listing it silently.
+    for st in seats:
+        if st.a in grounded and st.b in grounded and st.kind != "fixed":
+            msg = (f"{st.kind} {st.id}: both parts are held in place (grounded), so it cannot "
+                   f"{'turn' if st.kind in ('hinge', 'ball') else 'move'}; un-ground one of them")
+            st.notes.append(msg)
+            notes.append(msg)
     thrust, thrust_notes = _thrust_pairs(poses, faces, seats)
     fric, fric_notes = _contact_friction(insts, spec.get("surfaces", []))
     model_spec = {"name": spec.get("name", "assembly"),
                   "instances": [{**i, "grounded": i["id"] in grounded,
                                  **({"friction": fric[i["id"]]} if i.get("friction") is None and i["id"] in fric else {})}
                                 for i in insts],
-                  "joints": joints_for_model(seats), "thrust_pairs": thrust}
+                  # a seat between two grounded parts gets no joint: neither part moves, and as a joint it
+                  # would close a loop and be refused with a message about loops, not about grounding
+                  "joints": joints_for_model([st for st in seats if not (st.a in grounded and st.b in grounded)]),
+                  "thrust_pairs": thrust}
     notes = notes + thrust_notes + fric_notes
     built = build(model_spec, options)
     if not insts:

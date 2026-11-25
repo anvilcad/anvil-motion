@@ -33,6 +33,8 @@ from .spatial import Pose
 from .study import Compiled, eval_requirement, rk4
 
 CHECKS_VERSION = 1
+STORE_MAX = 20000  # samples kept per stored series and for playback poses; checks use every step
+VALUES_BUDGET = 400 * 2 ** 20  # bytes of full-rate value arrays one run may hold
 Notify = Callable[[str, dict], Awaitable[None]]
 
 
@@ -651,9 +653,24 @@ class Run:
 
         names = (c.alg_names + c.y_names + [i.name for i in c.inputs] +
                  [f"__apply{a.out}" for a in c.applies if a.kind in ("torque", "force", "force_between")]) if c else []
-        rec_t: list[float] = []
-        rec_v: list[list[float]] = []
-        rec_pose: list[np.ndarray] = []
+        # Storage (exo-trial: a 396k-step run's per-step Python lists reached ~1 GB and the OOM killer
+        # took the whole service): preallocated arrays, values at every step (checks and requirements
+        # must see every peak), poses for playback thinned to STORE_MAX samples.
+        nvals = (len(c.alg_names) + len(c.y_names) + len(c.inputs) +
+                 sum(1 for a in c.applies if a.kind in ("torque", "force", "force_between"))) if c else 0
+        need = len(dts) * (nvals + 1) * 8
+        if need > VALUES_BUDGET:
+            raise RunError(f"this run would hold {need / 2 ** 20:.0f} MB of series ({len(dts)} steps x {nvals} values), over "
+                           f"its {VALUES_BUDGET / 2 ** 20:.0f} MB budget: use a larger dt, a shorter end, or fewer quantities",
+                           "validation")
+        pose_every = max(1, -(-len(dts) // STORE_MAX))
+        rec_tv = np.empty(len(dts), np.float64)
+        rec_vals = np.empty((len(dts), nvals), np.float64)
+        npose = -(-len(dts) // pose_every)
+        rec_pt = np.empty(npose, np.float32)
+        rec_pose = np.empty((npose, 7 * len(b.body_of)), np.float32)
+        nrec = 0
+        npr = 0
         insts = list(b.body_of)
         bids = [b.body_of[i] for i in insts]
         E0 = None
@@ -840,10 +857,14 @@ class Run:
                         at_limit_steps[sid] = at_limit_steps.get(sid, 0) + 1
                 if kept_every and step % kept_every == 0:
                     _seat_probe(d, b, self.faces, seat_pairs, lost, d.time)
-                if step % self.opts.record_every == 0:
-                    rec_t.append(t)
-                    rec_v.append(vals)
-                    rec_pose.append(np.concatenate([np.concatenate([d.xpos[i], d.xquat[i]]) for i in bids]))
+                rec_tv[nrec] = t
+                if nvals:
+                    rec_vals[nrec] = vals
+                nrec += 1
+                if step % pose_every == 0:
+                    rec_pt[npr] = t
+                    rec_pose[npr] = np.concatenate([np.concatenate([d.xpos[i], d.xquat[i]]) for i in bids])
+                    npr += 1
                 busy += time.perf_counter() - tb
                 # frames and pacing
                 now = time.perf_counter()
@@ -923,7 +944,7 @@ class Run:
             {"name": "impact_penetration", "status": "info",
              "detail": f"peak contact depth {pen * 1e3:.3f} mm" + (f", {pen_where}" if pen_where else "") +
                        " (an impact transient of discrete contact detection at this time step)"},
-            _free_parts_check(b, self.seats, rec_pose, insts, c.free if c else None),
+            _free_parts_check(b, self.seats, rec_pose[:npr], insts, c.free if c else None),
             ({"name": "seat_kept", "status": "fail" if lost else "pass",
               "detail": ("; ".join(f"{sid} came apart by t = {tl:.3f} s" for sid, tl in lost.items())
                          if lost else f"all {len(seat_pairs)} seats still engaged (checked every 0.1 s and at the end)")}
@@ -936,16 +957,23 @@ class Run:
             # ahead, was never meant to keep up, so a slow one is information, not a failure (F10).
             {"name": "realtime",
              "status": ("pass" if rtf_busy >= 1 else "fail") if (self.opts.realtime and mode_now[0] != "computing") else "info",
-             "detail": f"computed at {rtf_busy:.2f}x real time ({1e6 * busy / max(1, len(rec_t) * self.opts.record_every):.0f} us per step)"
+             "detail": f"computed at {rtf_busy:.2f}x real time ({1e6 * busy / max(1, nrec):.0f} us per step)"
                        + ("" if self.opts.realtime and mode_now[0] != "computing" else
                           "; computed ahead, then played back at true speed" if mode_now[0] == "computing" else "; a batch run")},
         ]
         series = {}
-        arr = np.asarray(rec_v, float) if rec_v and rec_v[0] else np.zeros((len(rec_t), 0))
+        arr = rec_vals[:nrec]
+        rec_t = rec_tv[:nrec]
+        keep = max(1, -(-nrec // STORE_MAX))  # stored/returned series: at most STORE_MAX points
+        series = {}
         if c:
             meta = c.series()
-            for k, s in enumerate(meta):
-                series[s["name"]] = {"unit": s["unit"], "t": rec_t, "v": arr[:, k].tolist() if arr.size else []}
+            t_list = rec_t[::keep].tolist()
+            for k, s_ in enumerate(meta):
+                series[s_["name"]] = {"unit": s_["unit"], "t": t_list, "v": arr[::keep, k].tolist() if arr.size else []}
+        if keep > 1:
+            notes.append(f"series stored every {keep} steps ({len(rec_t[::keep])} points of {nrec}); checks, requirements "
+                         "and metrics used every step")
         # Convergence checks rerun the study; they never run inside their own reruns.
         if c and self.opts.checks and self.opts.convergence and status == "ok":
             keys = c.alg_names + c.y_names or [i.label for i in c.inputs]
@@ -1020,10 +1048,10 @@ class Run:
         if status == "ok" and any(ch["status"] == "fail" for ch in checks if ch["name"] not in ("realtime",)):
             status = "failed_checks"
         return {"run_id": self.run_id, "status": status, "error": ({"message": str(err), "kind": err.kind} if err else None),
-                "duration_s": sim_t, "frames": len(rec_t), "dt": dt, "checks": checks, "checks_version": CHECKS_VERSION,
+                "duration_s": sim_t, "frames": nrec, "dt": dt, "checks": checks, "checks_version": CHECKS_VERSION,
                 "requirements": reqs, "metrics": mets, "notes": notes, "series": series, "wall_s": wall,
                 "inputs": self.input_log,
-                "_poses": (insts, np.asarray(rec_pose, np.float32), np.asarray(rec_t, np.float32))}
+                "_poses": (insts, rec_pose[:npr], rec_pt[:npr])}
 
 
 def _free_parts_check(b: Built, seats: list[dict], rec_pose, insts: list[str], declared: list[str] | None = None) -> dict:

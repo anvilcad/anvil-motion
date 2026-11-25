@@ -241,3 +241,15 @@ def test_flush_contact_across_a_hinge_axis_does_not_brake():
     print(f"\nflush plate across the axis: {out[True][0]:.5f} rad with, {out[False][0]:.5f} without")
     assert abs(out[True][0] - out[False][0]) < 1e-3 * abs(out[False][0]), out
     assert any("across the axis of seat arm/block" in w for w in out[True][1]), out[True][1]
+
+
+def test_a_seat_between_two_grounded_parts_is_flagged():
+    from anvil_motion.assembly import load
+    from anvil_motion.engine import normalise_faces
+    blk = {"id": "block", "pose": {"pos": [0, 0, 0], "quat": [1, 0, 0, 0]}, "mass": 0.08, "com": [0, 0, 0.01],
+           "inertia": [[1e-5, 0, 0], [0, 1e-5, 0], [0, 0, 1e-5]], "grounded": True, "faces": normalise_faces(ENGINE_BLOCK)}
+    pin = {"id": "pin", "pose": {"pos": [0, 0, -0.01], "quat": [1, 0, 0, 0]}, "mass": 0.02, "com": [0, 0, 0.016],
+           "inertia": [[2e-6, 0, 0], [0, 2e-6, 0], [0, 0, 4e-7]], "grounded": True, "faces": normalise_faces(ENGINE_PIN)}
+    a = load({"instances": [blk, pin], "surfaces": []})
+    assert any("both parts are held in place" in w for w in a.warnings), a.warnings
+    assert "both parts are held in place" in " ".join(a.seats[0]["notes"])
