@@ -64,14 +64,41 @@ def convexity(vertices, triangles) -> float | None:
 
 def _decompose(vertices, triangles, key: str) -> str:
     """Worker process: CoACD, written to the cache. Returns the key."""
+    import time
     import coacd
     coacd.set_log_level("error")
+    t0 = time.perf_counter()
     parts = coacd.run_coacd(coacd.Mesh(np.asarray(vertices, float), np.asarray(triangles, np.int64)), threshold=THRESHOLD)
     pieces = [{"vertices": np.asarray(v, float).tolist(), "triangles": np.asarray(f, np.int64).tolist()} for v, f in parts]
     tmp = cache_dir() / f"{key}.tmp"
     tmp.write_bytes(pickle.dumps(pieces))
     tmp.replace(cache_dir() / f"{key}.pkl")
+    _record_time(time.perf_counter() - t0, len(triangles))
     return key
+
+
+def _record_time(seconds: float, triangles: int) -> None:
+    import json
+    f = cache_dir() / "timings.json"
+    try:
+        rows = json.loads(f.read_text()) if f.exists() else []
+    except (OSError, ValueError):
+        rows = []
+    rows = (rows + [{"s": round(seconds, 2), "triangles": triangles}])[-50:]
+    try:
+        f.write_text(json.dumps(rows))
+    except OSError:
+        pass
+
+
+def typical_seconds() -> float:
+    """The median of measured decompositions on this machine (10 s before there are any)."""
+    import json
+    try:
+        rows = json.loads((cache_dir() / "timings.json").read_text())
+        return float(np.median([r["s"] for r in rows])) if rows else 10.0
+    except (OSError, ValueError, KeyError):
+        return 10.0
 
 
 def cached(key: str) -> list[dict] | None:

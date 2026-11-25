@@ -196,7 +196,7 @@ class Service:
         sess.runs_dir = Path(runs_dir) if runs_dir else (self.runs_root / key if self.runs_root else None)
         return {"revision": asm.revision, "seats": asm.seats, "warnings": asm.warnings + col_warnings}
 
-    async def _collision(self, sess: Session, spec: dict) -> tuple[dict, list[str]]:
+    async def _collision(self, sess: Session, spec: dict, notify: bool = True) -> tuple[dict, list[str]]:
         """Best collision shapes available now; concave parts decompose in the background and the
         session hears assembly.collision_ready when their pieces are cached."""
         import copy
@@ -204,7 +204,7 @@ class Service:
         spec = copy.deepcopy(spec)
         warnings, started = await asyncio.to_thread(prepare, spec, self.decomposer)
         loop = asyncio.get_running_loop()
-        for inst, key, fut in started:
+        for inst, key, fut in (started if notify else []):
             def done(f, inst=inst):
                 ok = f.exception() is None
                 loop.call_soon_threadsafe(asyncio.ensure_future, self.send(sess, "assembly.collision_ready", {
@@ -212,6 +212,50 @@ class Service:
                     else f"decomposition failed: {f.exception()}; it keeps colliding as its hull"}))
             fut.add_done_callback(done)
         return spec, warnings
+
+    async def _reload_collision(self, sess: Session) -> None:
+        """Rebuild with the best collision shapes now cached (a decomposition may have landed since
+        the assembly was loaded; without this an engine session kept the hull until the next edit)."""
+        if getattr(sess, "raw_spec", None) is None or sess.asm is None:
+            return
+        spec, _ = await self._collision(sess, sess.raw_spec, notify=False)
+        key = spec_hash(spec)
+        if key != spec_hash(sess.asm.spec):
+            asm = self.cache.get(key) or await asyncio.to_thread(load, spec)
+            self.cache = {key: asm, **{k: v for k, v in list(self.cache.items())[-7:]}}
+            sess.asm, sess.dragger = asm, Dragger(asm.built)
+
+    async def _await_collision(self, sess: Session, timeout: float = 180.0) -> list[str]:
+        """exo-trial M26: a run started while a concave part was still decomposing collided with its
+        convex hull, which fills the part's cut-outs. A hinge seated in hip_plate's cut-out started
+        4 mm inside that hull, and the contact drove it against the applied torque. Runs now wait
+        for the pieces (announced with motion.progress) and say so if they could not."""
+        import copy
+        import time as _time
+        from .collision import prepare, typical_seconds
+        if getattr(sess, "raw_spec", None) is None or self.decomposer is None:
+            return []
+        spec = copy.deepcopy(sess.raw_spec)
+        _, pending = await asyncio.to_thread(prepare, spec, self.decomposer)
+        notes: list[str] = []
+        if pending:
+            insts = [i for i, _k, _f in pending]
+            t0 = _time.perf_counter()
+            await self.send(sess, "motion.progress", {
+                "op": "collision", "phase": "start", "instances": insts, "typical_s": round(typical_seconds(), 1),
+                "message": f"decomposing {', '.join(insts)} into convex pieces for contact before the run starts"})
+            done, left = await asyncio.wait([asyncio.wrap_future(f) for _i, _k, f in pending], timeout=timeout)
+            el = _time.perf_counter() - t0
+            await self.send(sess, "motion.progress", {"op": "collision", "phase": "done", "instances": insts,
+                                                      "elapsed_s": round(el, 2)})
+            failed = [i for (i, _k, f) in pending if f.done() and f.exception() is not None]
+            late = [i for (i, _k, f) in pending if not f.done()]
+            notes.append(f"waited {el:.1f} s for the collision shapes of {', '.join(insts)}")
+            for i in failed + late:
+                notes.append(f"{i} collides as its convex hull ({'its decomposition failed' if i in failed else f'decomposition not done after {timeout:.0f} s'}): "
+                             "parts sitting in its cut-outs start inside that hull; contacts near them are wrong")
+        await self._reload_collision(sess)
+        return notes
 
     async def refresh(self, revision: int | None = None, always: bool = False) -> None:
         """Engine sessions follow the project: the user moves parts in the engine (one history
@@ -422,6 +466,7 @@ class Service:
         sess = self.s
         self.need()
         await self.refresh(always=True)  # run what the project holds now, not what it held at load
+        col_notes = await self._await_collision(sess)
         asm = self.need()
         st = await self._study_async(study)
         spec_run, model_opts = asm.spec, None
@@ -471,6 +516,7 @@ class Service:
             print(f"anvil-motion: run {run_id} {res.get('status')}", flush=True)
             await handle.flushed()
             res["conditions"] = conditions or []
+            res["notes"] = col_notes + res.get("notes", [])
             if handle.peak_mb:
                 res.setdefault("notes", []).append(f"run process peak memory {handle.peak_mb:.0f} MB")
             entry["result"] = res
@@ -674,6 +720,7 @@ class Service:
         sess = self.s
         self.need()
         await self.refresh(always=True)
+        col_notes = await self._await_collision(sess)
         asm = self.need()
         st = await self._study_async(study)
         if st is not None and metrics:
@@ -695,6 +742,8 @@ class Service:
         async def go():
             try:
                 entry["result"] = await sw.execute()
+                if col_notes:
+                    entry["result"]["notes"] = col_notes + list(entry["result"].get("notes") or [])
             except Exception as e:
                 traceback.print_exc()
                 entry["result"] = {**sw.result(), "status": "error", "error": f"{type(e).__name__}: {e}"}
