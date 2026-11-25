@@ -159,6 +159,7 @@ class Compiled:
     symtab: dict = field(default_factory=dict)
     free: list[str] = field(default_factory=list)  # parts the study means to fly free (projectiles)
     controls: dict = field(default_factory=dict)  # name -> declaration + default_si, range_si
+    grid: list = field(default_factory=list)  # [(t_end_i, dt_i)], one per time segment
 
     def series(self) -> list[dict]:
         out = [{"name": n, "unit": u} for n, u in zip(self.alg_names, self.alg_units)]
@@ -286,20 +287,14 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
                                    f"got [{E.fmt_dim(d)}]", where=w)
         applies.append(entry)
 
-    tb = study.get("time") or {}
-    # Unknown keys are refused, never ignored (the engine once ignored "dt" in lumped studies, and
-    # motion silently ignored "steps"): a time block means exactly what it says or it is an error.
-    extra = sorted(set(tb) - {"end", "dt"})
-    if extra:
-        hint = "; motion steps at a fixed dt: give dt (e.g. \"0.5 ms\"), the step count is end/dt" if "steps" in extra else ""
-        raise E.StudyError(f"time: unknown key{'s' if len(extra) > 1 else ''} {', '.join(extra)}; a motion study's time "
-                           f"block takes end and dt{hint}", where="time")
-    t_end = float(_si_q(tb.get("end", "5 s"), sysm.pparams, "time.end").magnitude)
-    dt = float(_si_q(tb.get("dt", "1 ms"), sysm.pparams, "time.dt").magnitude)
-    if not (1e-5 <= dt <= 0.01):
-        raise E.StudyError(f"time.dt = {dt} s; use 10 us .. 10 ms", where="time")
-    if t_end <= 0:
-        raise E.StudyError(f"time.end = {t_end} s; it must be positive", where="time")
+    grid = time_grid(study.get("time") or {}, sysm.pparams)
+    for k, (t_e, dt_k) in enumerate(grid):
+        if not (1e-5 <= dt_k <= 0.01):
+            span = t_e - (grid[k - 1][0] if k else 0.0)
+            raise E.StudyError(f"time: a {dt_k * 1e3:.4g} ms step{' in segment ' + str(k + 1) if len(grid) > 1 else ''} "
+                               f"({span:g} s / {round(span / dt_k)} steps); motion steps physics at 10 us .. 10 ms: "
+                               "give more steps or a smaller dt", where="time")
+    t_end, dt = grid[-1][0], grid[0][1]
     mets = []
     for k, mt in enumerate(study.get("metrics") or []):
         mets.append({"name": mt if isinstance(mt, str) else mt.get("name", mt["expr"]),
@@ -311,7 +306,17 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
     # the System's fn returns extras after the algebraic values and derivatives, as motion's always did
     return Compiled(sysm.y_names, sysm.y0, sysm.y_units, sysm.alg_names, sysm.alg_units, list(sysm.inputs), sysm.fn,
                     applies, reactors, reqs, list(study.get("checks") or ["units", "energy_balance"]), t_end, dt,
-                    study.get("couple"), sysm.values, sysm.warnings, mets, sysm.symtab, _free(study, instances), controls)
+                    study.get("couple"), sysm.values, sysm.warnings, mets, sysm.symtab, _free(study, instances), controls, grid)
+
+
+def time_grid(tb: dict, params: dict) -> list[tuple[float, float]]:
+    """A study's time block -> [(t_end_i, dt_i)], parsed by anvil-lang (CONTRACT 35; the grammar and
+    its error text are shared with the engine). Motion adds only its own: no time block at all means
+    5 s at 1 ms, and each step must suit physics (10 us .. 10 ms, checked by compile_study)."""
+    if not tb:
+        return [(5.0, 1e-3)]
+    from anvil_lang.timegrid import time_grid as shared
+    return [(float(a), float(b)) for a, b in shared(tb, params)]
 
 
 def _free(study: dict, instances: set[str]) -> list[str]:

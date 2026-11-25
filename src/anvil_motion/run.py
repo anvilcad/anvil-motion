@@ -400,6 +400,7 @@ class RunOptions:
     dt: float | None = None  # overrides the study's (time_convergence reruns)
     t_end: float | None = None
     exchange: float | None = None  # overrides couple.exchange (exchange_convergence reruns)
+    dt_scale: float = 1.0  # time_convergence reruns: every segment's step times this
     checks: bool = True  # False inside a check's own rerun
     convergence: bool = True  # False: skip time/exchange_convergence (an "inherited" sweep point)
     interactive: bool = False  # live inputs: realtime, two-way exchange, 60 Hz frames
@@ -509,9 +510,38 @@ class Run:
         b = self.built
         m = b.model
         c = self.study
-        dt = self.opts.dt or (c.dt if c else 1e-3)
-        t_end = self.opts.t_end or (c.t_end if c else 5.0)
+        # The physics step per time segment (CONTRACT 35: one segment unless the study gives several).
+        if self.opts.dt or not (c and c.grid):
+            dt0 = self.opts.dt or (c.dt if c else 1e-3)
+            t_end = self.opts.t_end or (c.t_end if c else 5.0)
+            dts = [dt0] * int(round(t_end / dt0))
+        else:
+            dts, t0g = [], 0.0
+            for t_e, dt_k in c.grid:
+                dt_k *= self.opts.dt_scale
+                dts += [dt_k] * int(round((t_e - t0g) / dt_k))
+                t0g = t_e
+            t_end = self.opts.t_end or c.grid[-1][0]
+            if self.opts.t_end:
+                acc, cut = 0.0, len(dts)
+                for i, x in enumerate(dts):
+                    acc += x
+                    if acc >= t_end - 1e-12:
+                        cut = i + 1
+                        break
+                dts = dts[:cut]
+        if c and c.couple and len(set(dts)) > 1:
+            raise RunError("a firmware-coupled study takes one uniform step (circuits exchanges at a fixed step); "
+                           "use a single time segment", "validation")
+        dt = dts[0]
         m.opt.timestep = dt
+        # Contact, limit and loop stiffness were set for the build's step; keep them at least 2x the
+        # largest step this run will take, or a coarse segment goes unstable.
+        stiff = 2 * max(dts)
+        m.geom_solref[:, 0] = np.maximum(m.geom_solref[:, 0], stiff)
+        m.jnt_solref[:, 0] = np.maximum(m.jnt_solref[:, 0], stiff)
+        if m.neq:
+            m.eq_solref[:, 0] = np.maximum(m.eq_solref[:, 0], stiff)
         m.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_ENERGY
         d = mujoco.MjData(m)
         mujoco.mj_forward(m, d)
@@ -650,13 +680,16 @@ class Run:
         last_poses = None
         wall0 = time.perf_counter()
         busy = 0.0
-        nsteps = int(round(t_end / dt))
+        nsteps = len(dts)
         self._steps_per_ex = max(1, n_ex if (link and not one_way) else int(round(0.005 / dt)))
         self.state = "running"
         status = "ok"
         err = None
         try:
             for step in range(nsteps):
+                if dts[step] != dt:
+                    dt = dts[step]
+                    m.opt.timestep = dt
                 if self._stop:
                     status = "stopped"
                     break
@@ -912,7 +945,8 @@ class Run:
                 # The rerun replays this run's inputs at the same simulated times: without them, a button
                 # pressed live would make the comparison measure the press, not the time step (anvil-19).
                 fine = await Run(self.run_id + "-dt2", self.built, c, self.seats, self.surfaces,
-                                 RunOptions(realtime=False, dt=dt / 2, t_end=t_end, checks=False,
+                                 RunOptions(realtime=False, dt=None if (c.grid and len(c.grid) > 1) else dt / 2,
+                                            dt_scale=0.5, t_end=t_end, checks=False,
                                             exchange=(n_ex * dt if link and not one_way else None),
                                             replay=list(self.input_log))).execute()
                 if fine.get("status") == "error":
@@ -920,7 +954,8 @@ class Run:
                                    "detail": f"the dt/2 rerun failed: {(fine.get('error') or {}).get('message')}"})
                 else:
                   ch = _compare("time_convergence", series, fine.get("series", {}), keys, t_end,
-                                f"rerun at dt/2 = {dt / 2 * 1e3:g} ms", time.perf_counter() - t0c)
+                                ("rerun with every segment's step halved" if (c.grid and len(c.grid) > 1)
+                                 else f"rerun at dt/2 = {dt / 2 * 1e3:g} ms"), time.perf_counter() - t0c)
                   if ch["status"] == "fail":
                       ch["remedy"] = {"label": f"The time step matters here. Re-run at {dt / 2 * 1e3:g} ms "
                                                f"(about twice as slow)?",

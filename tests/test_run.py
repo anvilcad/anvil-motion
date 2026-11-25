@@ -108,7 +108,47 @@ def test_time_dt_is_honoured_and_unknown_time_keys_refused():
         res = asyncio.run(Run("t", load(arm_spec()).built, c, asm.seats, [], RunOptions(realtime=False)).execute())
         assert res["frames"] == steps and abs(res["dt"] - float(dt.split()[0]) * 1e-3) < 1e-15, (dt, res["frames"])
         assert abs(res["duration_s"] - 0.1) < 1e-9
-    with pytest.raises(StudyError, match="unknown key steps.*give dt"):
-        compile_study({**SERVO, "time": {"end": "0.1 s", "steps": 500}}, asm.seat_map, asm.instance_ids)
-    with pytest.raises(StudyError, match="unknown key"):
+    # the engine's rules (CONTRACT 35): steps is end/dt; both given must agree
+    c = compile_study({**SERVO, "time": {"end": "0.1 s", "steps": 200}}, asm.seat_map, asm.instance_ids)
+    assert abs(c.dt - 0.0005) < 1e-15
+    with pytest.raises(StudyError, match="disagree; give one"):
+        compile_study({**SERVO, "time": {"end": "0.1 s", "steps": 200, "dt": "1 ms"}}, asm.seat_map, asm.instance_ids)
+    with pytest.raises(StudyError, match="motion steps physics at 10 us .. 10 ms"):
+        compile_study({**SERVO, "time": {"end": "60 s", "steps": 100}}, asm.seat_map, asm.instance_ids)
+    with pytest.raises(StudyError, match="unknown field"):
         compile_study({**SERVO, "time": {"end": "0.1 s", "dt": "1 ms", "solver": "rk4"}}, asm.seat_map, asm.instance_ids)
+
+
+def test_segments_change_the_physics_step():
+    asm = load(arm_spec())
+    st = {**SERVO, "requirements": [], "time": {"segments": [{"end": "50 ms", "dt": "1 ms"}, {"end": "60 ms", "dt": "0.1 ms"},
+                                                            {"end": "0.1 s", "dt": "2 ms"}]}}
+    c = compile_study(st, asm.seat_map, asm.instance_ids)
+    res = asyncio.run(Run("t", load(arm_spec()).built, c, asm.seats, [], RunOptions(realtime=False)).execute())
+    assert res["frames"] == 50 + 100 + 20 and abs(res["duration_s"] - 0.1) < 1e-9, (res["frames"], res["duration_s"])
+    # (No energy assertion here: over this 0.1 s window the integrator's own first-order error is
+    # 0.09 / 1.08 / 2.6 % at 0.1 / 1 / 2 ms uniformly, measured; the mixed run sits between them.)
+
+
+def test_shared_time_grid_cases_on_motions_entry_point():
+    """anvil-lang's table (the engine runs the same one): same pairs, or the same error text."""
+    import pytest
+    from anvil_lang.expr import StudyError
+    from anvil_lang.timegrid import CASES
+    from anvil_motion.study import time_grid
+    for block, want in CASES:
+        if isinstance(want, str):
+            with pytest.raises(StudyError, match=want.replace("(", r"\(").replace(")", r"\)")):
+                time_grid(block, {})
+        else:
+            got = time_grid(block, {})
+            assert len(got) == len(want) and all(abs(a - c) < 1e-12 and abs(b - d) < 1e-15 for (a, b), (c, d) in zip(got, want)), (block, got)
+
+
+def test_motion_limits_on_top_of_the_shared_grammar():
+    import pytest
+    from anvil_lang.expr import StudyError
+    asm = load(arm_spec())
+    for tb in ({"end": "2 s"}, {"end": "60 s", "steps": 100}, {"segments": [{"end": "1 s"}]}):  # 20 ms, 0.6 s, 0.1 s steps
+        with pytest.raises(StudyError, match="motion steps physics at 10 us .. 10 ms: give more steps or a smaller dt"):
+            compile_study({**SERVO, "time": tb}, asm.seat_map, asm.instance_ids)
