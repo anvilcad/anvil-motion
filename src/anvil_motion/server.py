@@ -422,7 +422,11 @@ class Service:
             c = compile_study(st, self.need().seat_map, self.need().instance_ids)
         except StudyError as e:
             return {"issues": [{"severity": "error", "message": str(e), "where": e.where, "kind": e.kind}]}
+        from .study import migrate_study
+        migrated, changes = migrate_study(st, self.need().seat_map)
         return {"issues": [{"severity": "warn", "message": w} for w in c.warnings], "series": c.series(),
+                **({"migrated": migrated, "seat_ids_changed": [{"old": o, "new": n, "sign_flipped": f} for o, n, f in changes]}
+                   if changes else {}),
                 "controls": [{k: v for k, v in d.items() if not k.endswith("_si")} for d in c.controls.values()],
                 "condition_parameters": _condition_parameters(st)}
 

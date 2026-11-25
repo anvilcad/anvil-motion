@@ -30,7 +30,7 @@ PIN_ATTRS = {"pulse": "s", "duty": "", "level": ""}
 REACTOR_ATTRS = {"p": "Pa", "T": "K", "V": "m**3"}
 PREFIX = "__mo"
 
-_SEAT_RE = re.compile(r"\b(angle|omega|pos|vel|reaction)\(\s*([A-Za-z_][\w\-]*/[A-Za-z_][\w\-]*(?:#\d+)?)\s*\)")
+_SEAT_RE = re.compile(r"\b(angle|omega|pos|vel|reaction)\(\s*([A-Za-z_][\w\-]*[/~][A-Za-z_][\w\-]*(?:#\d+)?)\s*\)")
 _POINT = r"([A-Za-z_][\w\-]*)(?:@\[\s*([^\]]*)\])?"
 _POINT_RE = re.compile(r"\b(pos_x|pos_y|pos_z|vel_x|vel_y|vel_z)\(\s*" + _POINT + r"\s*\)")
 _PAIR_RE = re.compile(r"\b(length|rate)\(\s*" + _POINT + r"\s*,\s*" + _POINT + r"\s*\)")
@@ -306,9 +306,66 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
         reqs.append({"name": r.get("name", f"requirement {k}"), "expr": prov.rewrite(r["expr"], f"requirement {k}"),
                      "text": r["expr"]})
     # the System's fn returns extras after the algebraic values and derivatives, as motion's always did
+    _, changes = migrate_study(study, seats)
+    warns = list(sysm.warnings) + [
+        f"seat {old!r} is the old id form (moving/other, which changes when the grounding does); its stable id is "
+        f"{new!r}{' with the opposite sign' if flip else ''}. motion.study_validate returns this study rewritten"
+        for old, new, flip in changes]
     return Compiled(sysm.y_names, sysm.y0, sysm.y_units, sysm.alg_names, sysm.alg_units, list(sysm.inputs), sysm.fn,
                     applies, reactors, reqs, list(study.get("checks") or ["units", "energy_balance"]), t_end, dt,
-                    study.get("couple"), sysm.values, sysm.warnings, mets, sysm.symtab, _free(study, instances), controls, grid, time_notes)
+                    study.get("couple"), sysm.values, warns, mets, sysm.symtab, _free(study, instances), controls, grid, time_notes)
+
+
+def migrate_study(study: dict, seats: dict[str, dict]) -> tuple[dict, list[tuple[str, str, bool]]]:
+    """The study with old seat ids ("moving/other") replaced by the stable ones ("a~b"). Where the
+    stable frame runs the other way, angle/omega/pos/vel read negated and a torque or force applied
+    there is negated, so the rewritten study computes exactly what the old one did.
+    Returns (study, [(old, new, sign_flipped)])."""
+    import copy
+    aliases = {sid: s for sid, s in seats.items() if s.get("alias_of")}
+    if not aliases:
+        return study, []
+    used: dict[str, tuple[str, bool]] = {}
+
+    def fix(text: str) -> str:
+        def sub(m):
+            fn, sid = m.group(1), m.group(2)
+            al = aliases.get(sid)
+            if al is None:
+                return m.group(0)
+            flip = float(al.get("alias_sign", 1.0)) < 0
+            used[sid] = (al["alias_of"], flip)
+            new = f"{fn}({al['alias_of']})"
+            return f"(-{new})" if flip and fn != "reaction" else new
+        return _SEAT_RE.sub(sub, text)
+
+    st = copy.deepcopy(study)
+    for eq in st.get("equations") or []:
+        if isinstance(eq.get("expr"), str):
+            eq["expr"] = fix(eq["expr"])
+    for a in st.get("apply") or []:
+        for k in ("torque", "force", "friction", "input"):
+            if isinstance(a.get(k), str):
+                a[k] = fix(a[k])
+        al = aliases.get(a.get("on")) if isinstance(a.get("on"), str) else None
+        if al is not None:
+            flip = float(al.get("alias_sign", 1.0)) < 0
+            used[a["on"]] = (al["alias_of"], flip)
+            a["on"] = al["alias_of"]
+            for k in ("torque", "force"):
+                if flip and isinstance(a.get(k), str):
+                    a[k] = f"-({a[k]})"
+    for key in ("requirements", "metrics"):
+        for i, r in enumerate(st.get(key) or []):
+            if isinstance(r, str):
+                st[key][i] = fix(r)
+            elif isinstance(r.get("expr"), str):
+                r["expr"] = fix(r["expr"])
+    for r in st.get("reactors") or []:
+        for k in ("volume", "heat_loss"):
+            if isinstance(r.get(k), str):
+                r[k] = fix(r[k])
+    return st, [(old, new, flip) for old, (new, flip) in used.items()]
 
 
 DEFAULT_DT = 1e-3  # motion's physics step when a time block names neither steps nor dt

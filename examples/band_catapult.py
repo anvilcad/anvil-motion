@@ -54,8 +54,9 @@ def spec():
             {"id": "bvx", "kind": "algebraic", "expr": "bvx = vel_x(ball)"},
             {"id": "bvz", "kind": "algebraic", "expr": "bvz = vel_z(ball)"},
             {"id": "bz", "kind": "algebraic", "expr": "bz = pos_z(ball)"},
-            # seat axis is +y: lifting the arm tip is a NEGATIVE angle
-            {"id": "ang", "kind": "algebraic", "expr": "ang = angle(arm/frame)"},
+            # the arm relative to the frame: arm~frame measures the frame relative to the arm, hence the minus.
+            # The pivot axis is +y: lifting the arm tip is a NEGATIVE angle.
+            {"id": "ang", "kind": "algebraic", "expr": "ang = -angle(arm~frame)"},
         ],
         "apply": [{"force": "F_band", "between": ["arm@[0.05,0.021,0]", "frame@[%g,%g,%g]" % tuple(ANCHOR)]}],
         "time": {"end": "1.0 s", "dt": "1 ms"},

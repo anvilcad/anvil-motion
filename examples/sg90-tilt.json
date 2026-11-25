@@ -295,24 +295,35 @@
      "name": "ang",
      "kind": "scalar",
      "unit": "rad"
+    },
+    {
+     "name": "w",
+     "kind": "scalar",
+     "unit": "rad/s"
     }
    ],
    "equations": [
     {
      "id": "s",
      "kind": "algebraic",
-     "expr": "tau = clamp(Kp*(0 - angle(arm/block)) - Kd*omega(arm/block), -(tau_s*V_supply/V_rated)*(1 + omega(arm/block)/w_free), (tau_s*V_supply/V_rated)*(1 - omega(arm/block)/w_free))"
+     "expr": "tau = clamp(Kp*(0 - ang) - Kd*w, -(tau_s*V_supply/V_rated)*(1 + w/w_free), (tau_s*V_supply/V_rated)*(1 - w/w_free))"
     },
     {
      "id": "a",
      "kind": "algebraic",
-     "expr": "ang = angle(arm/block)"
+     "expr": "ang = -angle(arm~block)",
+     "note": "arm~block measures the block relative to the arm; the arm's own angle is the negative"
+    },
+    {
+     "id": "w",
+     "kind": "algebraic",
+     "expr": "w = -omega(arm~block)"
     }
    ],
    "apply": [
     {
-     "torque": "tau",
-     "on": "arm/block"
+     "torque": "-tau",
+     "on": "arm~block"
     }
    ],
    "time": {

@@ -46,18 +46,18 @@ def spec():
             ],
             "reactors": [{"id": "gas", "mechanism": "gri30.yaml",
                           "initial": {"composition": comp, "T": T0, "p": "1 atm"},
-                          "volume": "A * (h0 + pos(piston/cylinder))"}],
+                          "volume": "A * (h0 + pos(cylinder~piston))"}],
             "quantities": [{"name": "F", "kind": "scalar", "unit": "N"}, {"name": "xp", "kind": "scalar", "unit": "m"},
                            {"name": "pg", "kind": "scalar", "unit": "Pa"}, {"name": "Tg", "kind": "scalar", "unit": "K"},
                            {"name": "Vg", "kind": "scalar", "unit": "m^3"}],
             "equations": [
                 {"id": "push", "kind": "algebraic", "expr": "F = (gas.p - p_atm) * A"},
-                {"id": "xp", "kind": "algebraic", "expr": "xp = pos(piston/cylinder)"},  # not "x": a reserved coordinate
+                {"id": "xp", "kind": "algebraic", "expr": "xp = pos(cylinder~piston)"},  # not "x": a reserved coordinate
                 {"id": "pg", "kind": "algebraic", "expr": "pg = gas.p"},
                 {"id": "Tg", "kind": "algebraic", "expr": "Tg = gas.T"},
                 {"id": "Vg", "kind": "algebraic", "expr": "Vg = gas.V"},
             ],
-            "apply": [{"force": "F", "on": "piston/cylinder"}],
+            "apply": [{"force": "F", "on": "cylinder~piston"}],
             "time": {"end": end, "dt": dt},
             "checks": ["units", "energy_balance", "time_convergence"],
             "requirements": reqs,
@@ -80,7 +80,7 @@ if __name__ == "__main__":
     s = spec()
     burn = s["studies"][1]
     burn["quantities"].append({"name": "vel_p", "kind": "scalar", "unit": "m/s"})
-    burn["equations"].append({"id": "v", "kind": "algebraic", "expr": "vel_p = vel(piston/cylinder)"})
+    burn["equations"].append({"id": "v", "kind": "algebraic", "expr": "vel_p = vel(cylinder~piston)"})
     # The inert check starts compressed: a 50 g piston on 1 atm gas barely moves, so push it down first.
     s["studies"][0]["reactors"][0]["initial"]["p"] = "5 atm"
     (here / "gas-piston.json").write_text(json.dumps(s, indent=1))

@@ -2400,12 +2400,12 @@
     {
      "id": "switch",
      "kind": "algebraic",
-     "expr": "u = (1 + sign(angle(paddle/block) + th_rel)) / 2"
+     "expr": "u = (1 + sign(angle(block~paddle) + th_rel)) / 2"
     },
     {
      "id": "motor",
      "kind": "algebraic",
-     "expr": "tau = -tau_s * (u + omega(paddle/block) / w_free)"
+     "expr": "tau = -tau_s * (u + omega(block~paddle) / w_free)"
     },
     {
      "id": "bx",
@@ -2431,7 +2431,7 @@
    "apply": [
     {
      "torque": "tau",
-     "on": "paddle/block"
+     "on": "block~paddle"
     }
    ],
    "time": {

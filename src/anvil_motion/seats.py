@@ -61,6 +61,10 @@ class Seat:
     limits: dict | None = None  # along/about z, SI
     notes: list[str] = field(default_factory=list)
     end_play: float = 0.0  # m of axial play a hinge has between its stops (not simulated)
+    moving: str = ""  # the part that moves (nearer the free end of the chain), for the plain-words text
+    other: str = ""
+    old_id: str = ""  # the id before stable ids ("moving/other"), kept as an alias
+    aliases: list[dict] = field(default_factory=list)
 
     def freedoms(self) -> list[dict]:
         z = self.frame.rot([0, 0, 1]).tolist()
@@ -80,7 +84,8 @@ class Seat:
                 "frame": self.frame.to_dict(),
                 "freedoms": self.freedoms(), "clearance": self.clearance, "fit": self.fit,
                 "radius": self.radius, "faces": self.faces, "limits": self.limits, "notes": self.notes,
-                "end_play": self.end_play}
+                "end_play": self.end_play, "moving": self.moving or self.b, "other": self.other or self.a,
+                "old_id": self.old_id or None, "aliases": self.aliases}
 
 
 def _unit(v) -> np.ndarray:
@@ -224,10 +229,39 @@ def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded
             continue
         base = f"{b}/{a}"
         counts[base] = counts.get(base, 0) + 1
-        s.id = base if counts[base] == 1 else f"{base}#{counts[base]}"
+        n = counts[base]
+        s.old_id = base if n == 1 else f"{base}#{n}"
         canonical(s, (coms or {}).get(b))
+        s.moving, s.other = b, a
+        _stable_id(s, n, coms or {})
         seats.append(s)
     return seats, notes
+
+
+def _stable_id(s: Seat, n: int, coms: dict) -> None:
+    """Seat ids that survive grounding changes (exo-trial batch 10: thigh_strut/hip_shaft became
+    hip_link/hip_shaft when the grounding changed, and studies naming it broke).
+    - id: the two instance ids sorted, joined by "~" (never "/", so an old id can't be mistaken
+      for a new one).
+    - The seat is re-expressed as the SECOND-named part relative to the first. A hinge's + axis
+      points toward that part's centre of mass; a slide's + is where it has more travel.
+    - The old "moving/other" id stays an alias with its OLD frame and sign, so an old study gives
+      identical numbers (alias_sign maps the joint's value onto the old frame)."""
+    p1, p2 = sorted((s.a, s.b))
+    s.id = f"{p1}~{p2}" if n == 1 else f"{p1}~{p2}#{n}"
+    legacy = s.to_dict()
+    legacy["id"] = s.old_id
+    z_old = s.frame.rot([0, 0, 1])
+    swapped = s.b != p2
+    if swapped:
+        s.a, s.b = s.b, s.a
+        if s.limits:
+            s.limits = {"min": -s.limits["max"], "max": -s.limits["min"]}
+        canonical(s, coms.get(s.b))
+    dot = 1.0 if float(np.dot(z_old, s.frame.rot([0, 0, 1]))) >= 0 else -1.0
+    legacy.pop("aliases", None)
+    legacy.update({"joint": s.id, "alias_of": s.id, "alias_sign": -dot if swapped else dot})
+    s.aliases = [legacy]
 
 
 def _span(planes) -> list[np.ndarray]:
@@ -506,7 +540,7 @@ def describe_seat(s: "Seat") -> str:
         play += f", {s.end_play * 1e3:.3g} mm end play"
     elif s.kind == "cylindrical" and s.limits:
         play += f", sliding {(s.limits['max'] - s.limits['min']) * 1e3:.3g} mm along it"
-    return f"{s.b} {_freedom_words(s.kind)} in {s.a}'s {what}{play}"
+    return f"{s.moving or s.b} {_freedom_words(s.kind)} in {s.other or s.a}'s {what}{play}"
 
 
 def suggest(moving: str, faces: dict[str, list[dict]], poses: dict[str, Pose], current: Pose,

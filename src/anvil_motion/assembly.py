@@ -31,7 +31,11 @@ class Assembly:
 
     @property
     def seat_map(self) -> dict[str, dict]:
-        return {s["id"]: s for s in self.seats}
+        out = {s["id"]: s for s in self.seats}
+        for s in self.seats:
+            for al in s.get("aliases") or []:
+                out.setdefault(al["id"], al)
+        return out
 
     @property
     def faces(self) -> dict[str, list[dict]]:
@@ -64,15 +68,16 @@ def _thrust_pairs(poses, faces, seats) -> tuple[list, list[str]]:
             if frozenset((i, j)) in seated:
                 continue
             for h in hinges:
-                if h.b not in (i, j):
+                mv = h.moving or h.b
+                if mv not in (i, j):
                     continue
                 ax = h.frame.rot([0, 0, 1])
                 hit = any(_plane_contact(f, g) and abs(float(np.dot(f.d["n"], ax))) > math.cos(ANG_TOL)
                           for f in wf[i] for g in wf[j])
                 if hit:
                     out.append([i, j])
-                    other = j if h.b == i else i
-                    notes.append(f"{other} touches {h.b} flush across the axis of seat {h.id}, which already holds it "
+                    other = j if mv == i else i
+                    notes.append(f"{other} touches {mv} flush across the axis of seat {h.id}, which already holds it "
                                  "axially: that contact is simulated without friction (its load would be statically "
                                  "indeterminate)")
                     break

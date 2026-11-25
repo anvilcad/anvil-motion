@@ -43,14 +43,14 @@ def spec():
                        {"name": "bvx", "kind": "scalar", "unit": "m/s"}, {"name": "bvz", "kind": "scalar", "unit": "m/s"}],
         "equations": [
             # The seat axis is +y, so lifting the paddle tip is a NEGATIVE angle.
-            {"id": "switch", "kind": "algebraic", "expr": "u = (1 + sign(angle(paddle/block) + th_rel)) / 2"},
-            {"id": "motor", "kind": "algebraic", "expr": "tau = -tau_s * (u + omega(paddle/block) / w_free)"},
+            {"id": "switch", "kind": "algebraic", "expr": "u = (1 + sign(angle(block~paddle) + th_rel)) / 2"},
+            {"id": "motor", "kind": "algebraic", "expr": "tau = -tau_s * (u + omega(block~paddle) / w_free)"},
             {"id": "bx", "kind": "algebraic", "expr": "bx = pos_x(ball)"},
             {"id": "bz", "kind": "algebraic", "expr": "bz = pos_z(ball)"},
             {"id": "bvx", "kind": "algebraic", "expr": "bvx = vel_x(ball)"},
             {"id": "bvz", "kind": "algebraic", "expr": "bvz = vel_z(ball)"},
         ],
-        "apply": [{"torque": "tau", "on": "paddle/block"}],
+        "apply": [{"torque": "tau", "on": "block~paddle"}],
         "time": {"end": "1.2 s", "dt": "1 ms"},
         "free": ["ball"],  # meant to fly: free_parts does not warn about it
         "checks": ["units", "energy_balance"],

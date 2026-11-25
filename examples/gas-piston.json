@@ -159,7 +159,7 @@
       "T": "300 K",
       "p": "5 atm"
      },
-     "volume": "A * (h0 + pos(piston/cylinder))"
+     "volume": "A * (h0 + pos(cylinder~piston))"
     }
    ],
    "quantities": [
@@ -198,7 +198,7 @@
     {
      "id": "xp",
      "kind": "algebraic",
-     "expr": "xp = pos(piston/cylinder)"
+     "expr": "xp = pos(cylinder~piston)"
     },
     {
      "id": "pg",
@@ -219,7 +219,7 @@
    "apply": [
     {
      "force": "F",
-     "on": "piston/cylinder"
+     "on": "cylinder~piston"
     }
    ],
    "time": {
@@ -263,7 +263,7 @@
       "T": "1400 K",
       "p": "1 atm"
      },
-     "volume": "A * (h0 + pos(piston/cylinder))"
+     "volume": "A * (h0 + pos(cylinder~piston))"
     }
    ],
    "quantities": [
@@ -307,7 +307,7 @@
     {
      "id": "xp",
      "kind": "algebraic",
-     "expr": "xp = pos(piston/cylinder)"
+     "expr": "xp = pos(cylinder~piston)"
     },
     {
      "id": "pg",
@@ -327,13 +327,13 @@
     {
      "id": "v",
      "kind": "algebraic",
-     "expr": "vel_p = vel(piston/cylinder)"
+     "expr": "vel_p = vel(cylinder~piston)"
     }
    ],
    "apply": [
     {
      "force": "F",
-     "on": "piston/cylinder"
+     "on": "cylinder~piston"
     }
    ],
    "time": {

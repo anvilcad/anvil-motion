@@ -31,7 +31,7 @@ def test_pin_with_play_is_cylindrical():
     seats, _ = recognise({"block": Pose(), "arm": Pose()}, {"block": bore_block(), "arm": pin_arm()}, ["block"])
     assert len(seats) == 1
     s = seats[0]
-    assert (s.id, s.kind, s.a, s.b) == ("arm/block", "cylindrical", "block", "arm")
+    assert (s.id, s.old_id, s.kind, s.moving, s.other) == ("arm~block", "arm/block", "cylindrical", "arm", "block")
     assert abs(s.clearance - 1e-4) < 1e-9
     assert np.allclose(np.abs(s.frame.rot([0, 0, 1])), [0, 1, 0])
 
@@ -240,7 +240,7 @@ def test_flush_contact_across_a_hinge_axis_does_not_brake():
         out[wp] = (r["series"]["th"]["v"][-1], a.warnings)
     print(f"\nflush plate across the axis: {out[True][0]:.5f} rad with, {out[False][0]:.5f} without")
     assert abs(out[True][0] - out[False][0]) < 1e-3 * abs(out[False][0]), out
-    assert any("across the axis of seat arm/block" in w for w in out[True][1]), out[True][1]
+    assert any("across the axis of seat arm~block" in w for w in out[True][1]), out[True][1]
 
 
 def test_a_seat_between_two_grounded_parts_is_flagged():
@@ -296,3 +296,50 @@ def test_overlapping_solids_are_reported_first():
         b = box("b", (0.02, 0.02, 0.02), pos=(0.02 + gap, 0.005, 0))
         w = load({"instances": [a, b], "surfaces": []}).warnings
         assert any("a and b overlap" in x for x in w) == expect, (gap, w)
+
+
+def test_seat_ids_survive_grounding_and_old_ids_still_work():
+    """exo-trial batch 10: thigh_strut/hip_shaft became hip_link/hip_shaft when the grounding changed."""
+    import asyncio
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parents[1] / "examples"))
+    from shapes import ALU, box, bore_y, pin_y, stop_y
+    from anvil_motion.assembly import load
+    from anvil_motion.run import Run, RunOptions
+    from anvil_motion.study import compile_study, migrate_study
+
+    def asm(ground_block):
+        block = box("block", (0.04, 0.02, 0.04), grounded=ground_block, rho=ALU, collide=False)
+        block["faces"] += [bore_y(0.0041, -0.01, 0.01), stop_y(0.01, 1, half=0.02, ref="front"),
+                           stop_y(-0.01, -1, half=0.02, ref="back")]
+        arm = box("arm", (0.15, 0.02, 0.01), centre=(0.075, 0.021, 0), rho=ALU, collide=False, grounded=not ground_block)
+        arm["faces"] += [pin_y(0.004, -0.012, 0.011), stop_y(0.01, -1, ref="shoulder"), stop_y(-0.01, 1, ref="collar")]
+        return load({"instances": [block, arm], "surfaces": []})
+
+    def study(sid, T="0.001 N*m"):
+        return {"id": "s", "kind": "motion", "constants": [{"name": "T1", "value": T, "source": "test"}],
+                "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
+                "equations": [{"id": "a", "kind": "algebraic", "expr": f"th = angle({sid})"}],
+                "apply": [{"torque": "T1", "on": sid}], "time": {"end": "0.05 s", "dt": "1 ms"}}
+
+    def run(a, st):
+        c = compile_study(st, a.seat_map, a.instance_ids)
+        r = asyncio.run(Run("t", a.built, c, a.seats, [], RunOptions(realtime=False, checks=False), faces=a.faces).execute())
+        return r["series"]["th"]["v"], c.warnings
+
+    g_block, g_arm = asm(True), asm(False)
+    assert [s["id"] for s in g_block.seats] == [s["id"] for s in g_arm.seats] == ["arm~block"]
+    assert g_block.seats[0]["old_id"] == "arm/block" and g_arm.seats[0]["old_id"] == "block/arm"
+    old, w = run(g_block, study("arm/block"))  # written before stable ids
+    assert any("old id form" in x and "arm~block" in x for x in w), w
+    migrated, changes = migrate_study(study("arm/block"), g_block.seat_map)
+    new, w2 = run(g_block, migrated)
+    assert not any("old id form" in x for x in w2)
+    assert np.allclose(old, new, rtol=0, atol=1e-12), (old[-1], new[-1], changes)  # same numbers after migration
+    # gravity turns the arm too; the difference between +T and -T is the torque's own effect
+    d_b = run(g_block, study("arm~block", "0.01 N*m"))[0][-1] - run(g_block, study("arm~block", "-0.01 N*m"))[0][-1]
+    d_a = run(g_arm, study("arm~block", "0.01 N*m"))[0][-1] - run(g_arm, study("arm~block", "-0.01 N*m"))[0][-1]
+    print(f"\nstable id arm~block, angle(+T) - angle(-T): {d_b:+.4f} rad with block grounded, {d_a:+.4f} rad with arm "
+          f"grounded; old study {old[-1]:+.4f}, migrated {new[-1]:+.4f} ({changes})")
+    assert d_b > 0 and d_a > 0  # a + torque drives a + angle, whichever part is grounded

@@ -65,7 +65,7 @@ def test_server_round_trip(tmp_path):
                 c = Client(ws)
                 assert "mujoco" in (await c.call("motion.hello", client="test"))["result"]
                 r = (await c.call("assembly.load", spec_file=str(SPEC), runs_dir=str(tmp_path / "rec")))["result"]
-                assert [s["id"] for s in r["seats"]] == ["arm/block"]
+                assert [s["id"] for s in r["seats"]] == ["arm~block"] and r["seats"][0]["old_id"] == "arm/block"
                 pv = (await c.call("place.preview", instance="arm",
                                    pose={"pos": [0.002, 0.003, 0], "quat": [1, 0, 0, 0]}, revision=0))["result"]
                 assert pv["snapped_pose"] is not None and pv["stale"] is True and pv["ms"] < 30

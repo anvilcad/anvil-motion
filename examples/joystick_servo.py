@@ -79,7 +79,7 @@ def main():
                        "label": "Push on the arm"}]
     st["quantities"].append({"name": "tau_total", "kind": "scalar", "unit": "N*m"})
     st["equations"].append({"id": "push", "kind": "algebraic", "expr": "tau_total = tau + control(\"push\")"})
-    st["apply"] = [{"torque": "tau_total", "on": "arm/block"}]
+    st["apply"] = [{"torque": "-tau_total", "on": "arm~block"}]  # see servo_firmware.py: arm~block turns the block
     st["couple"] = {"service": "anvil-circuits", "project": str(ele / "joystick.kicad_pro"), "firmware": "joystick",
                     "pins": ["D9"], "exchange": "5 ms", "trace": {"every": 64}, "watch": ["last"]}
     st["time"] = {"end": "60 s", "dt": "1 ms"}

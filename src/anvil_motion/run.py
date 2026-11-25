@@ -55,13 +55,14 @@ class SeatIO:
         self.m = m
         self.id = seat["id"]
         self.kind = seat["kind"]
-        jm = built.joints[self.id]
+        jid = seat.get("joint", self.id)  # an old id is an alias of the stable one (seats._stable_id)
+        jm = built.joints[jid]
         self.loop = jm.loop
         self.eq = list(jm.eq)
         self.ba = built.body_of[seat["a"]]
         self.bb = built.body_of[seat["b"]]
         self.radius = seat.get("radius") or 0.0
-        sign = joint_sign(built, self.id)
+        sign = joint_sign(built, jid) * float(seat.get("alias_sign", 1.0))
         self.rot = self.trans = None  # (qpos adr, dof adr, sign)
         for j in jm.mj_joints:
             t = int(m.jnt_type[j])
@@ -549,7 +550,7 @@ class Run:
         m.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_ENERGY
         d = mujoco.MjData(m)
         mujoco.mj_forward(m, d)
-        sio = {s["id"]: SeatIO(b, s) for s in self.seats}
+        sio = {x["id"]: SeatIO(b, x) for s in self.seats for x in [s] + list(s.get("aliases") or [])}
         notes: list[str] = (list(c.warnings) + list(c.time_notes)) if c else []
 
         # Default friction (Bogdan: "friction applies like normal"): Coulomb at every seat a

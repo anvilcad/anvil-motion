@@ -44,6 +44,8 @@ STUDY = {
     ],
     "quantities": [
         {"name": "theta_t", "kind": "scalar", "unit": "rad"},
+        {"name": "th_arm", "kind": "scalar", "unit": "rad"},
+        {"name": "w_arm", "kind": "scalar", "unit": "rad/s"},
         {"name": "tau_hi", "kind": "scalar", "unit": "N*m"},
         {"name": "tau_lo", "kind": "scalar", "unit": "N*m"},
         {"name": "tau", "kind": "scalar", "unit": "N*m"},
@@ -51,16 +53,20 @@ STUDY = {
     ],
     "equations": [
         {"id": "target", "kind": "algebraic", "expr": "theta_t = (pin(\"D9\").pulse - p0) / p_span * pi"},
+        # The seat arm~block measures its SECOND part (the block) relative to the first (the arm):
+        # the arm's own angle relative to the block is the negative.
+        {"id": "arm_angle", "kind": "algebraic", "expr": "th_arm = -angle(arm~block)"},
+        {"id": "arm_speed", "kind": "algebraic", "expr": "w_arm = -omega(arm~block)"},
         # DC motor behind an H-bridge at +-V: tau = tau_s*(u - omega/w_free), u in [-1, 1].
         # Driving with the motion it fades to 0 at free speed; braking against it, it has more.
-        {"id": "drive_limit", "kind": "algebraic", "expr": "tau_hi = tau_s * (1 - omega(arm/block) / w_free)"},
-        {"id": "brake_limit", "kind": "algebraic", "expr": "tau_lo = -tau_s * (1 + omega(arm/block) / w_free)"},
+        {"id": "drive_limit", "kind": "algebraic", "expr": "tau_hi = tau_s * (1 - w_arm / w_free)"},
+        {"id": "brake_limit", "kind": "algebraic", "expr": "tau_lo = -tau_s * (1 + w_arm / w_free)"},
         # No pulse yet = no signal: a hobby servo is limp until the first pulse arrives.
         {"id": "servo", "kind": "algebraic",
-         "expr": "tau = sign(pin(\"D9\").pulse) * clamp(Kp*(theta_t - angle(arm/block)) - Kd*omega(arm/block), tau_lo, tau_hi)"},
-        {"id": "err", "kind": "algebraic", "expr": "err_deg = (theta_t - angle(arm/block)) * 180 / pi"},
+         "expr": "tau = sign(pin(\"D9\").pulse) * clamp(Kp*(theta_t - th_arm) - Kd*w_arm, tau_lo, tau_hi)"},
+        {"id": "err", "kind": "algebraic", "expr": "err_deg = (theta_t - th_arm) * 180 / pi"},
     ],
-    "apply": [{"torque": "tau", "on": "arm/block"}],
+    "apply": [{"torque": "-tau", "on": "arm~block"}],  # tau turns the arm; on arm~block + turns the block
     "couple": {"service": "anvil-circuits", "project": str(ele), "firmware": "servo", "pins": ["9"]},
     "time": {"end": "2.6 s", "dt": "1 ms"},
     "checks": ["units", "energy_balance"],

@@ -26,7 +26,7 @@ There is no servo class to call.
   "constants":  [{"name": "tau_s", "value": "1.8 kgf*cm", "source": "datasheet: ..."}],
   "quantities": [{"name": "tau", "kind": "scalar", "unit": "N*m"}],
   "equations":  [{"id": "servo", "kind": "algebraic", "expr": "tau = ..."}],
-  "apply":      [{"torque": "tau", "on": "arm/block"}],
+  "apply":      [{"torque": "tau", "on": "arm~block"}],
   "couple":     {"service": "anvil-circuits", "project": "...", "firmware": "servo", "pins": ["9"]},
   "time":       {"end": "2.6 s", "dt": "1 ms"},
   "checks":     ["units", "energy_balance"],
@@ -58,14 +58,26 @@ fits a socket. Check the two radii: a seat is a fit, not a guess.
 
 
 
-Call `seats.list` (or read `assembly.load`'s reply). Each seat has an id
-`"<moving>/<other>"` (e.g. `arm/block`), a `kind` (hinge, cylindrical, slider,
-ball, fixed), a frame whose **z axis is the free axis**, `radius`, `clearance`
-and `limits`. Studies name seats by id. The user never sees the ids, so never
+Call `seats.list` (or read `assembly.load`'s reply). Each seat has an id made
+of its two parts' instance ids, **sorted, joined by `~`** (e.g. `arm~block`),
+a `kind` (hinge, cylindrical, slider, ball, fixed), a frame whose **z axis is
+the free axis**, `radius`, `clearance`, `limits`, and `moving`/`other` (which
+part moves now). Studies name seats by id. The id does not change when you
+ground a different part or move one.
+
+**Old ids.** Seats used to be named `"<moving>/<other>"` (`arm/block`). That
+changed whenever the grounding did. An old id still works, with its old sign,
+and the study gets a warning; `motion.study_validate` returns the study
+rewritten to the stable ids (`migrated`, with `seat_ids_changed`). Save that. The user never sees the ids, so never
 show them as names in the UI text you write; say "the arm's pivot".
 
 **Sign convention.**
-- `angle(s)` is positive by the right-hand rule about the seat's z axis.
+- A seat's value is the **second-named part relative to the first**:
+  `angle(arm~block)` is how far the block has turned relative to the arm.
+- A hinge's z axis points from the seat toward the second part's centre of
+  mass; a slide's + is the direction with more travel.
+- `angle(s)` is positive by the right-hand rule about the seat's z axis. A
+  torque `{"torque": "T", "on": s}` with T > 0 drives the angle positive.
 - Check the frame (`seats.list` gives `frame.quat`) before deciding whether
   "up" is a positive or a negative angle. In the motor-launch demo the pivot axis
   is +y, so lifting the paddle tip is a **negative** angle.
