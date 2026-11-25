@@ -111,7 +111,7 @@ def world_faces(inst_id: str, pose: Pose, faces: list[dict]) -> list[Face]:
         elif t == "cylinder":
             out.append(Face(inst_id, f["ref"], t, {"o": pose.apply(f["origin"]), "ax": _unit(pose.rot(f["axis"])),
                                                    "r": float(f["radius"]), "rng": np.asarray(f["axial_range"], float),
-                                                   "inner": bool(f.get("inner"))}))
+                                                   "inner": bool(f.get("inner")), "thread": f.get("thread")}))
         elif t == "sphere":
             out.append(Face(inst_id, f["ref"], t, {"c": pose.apply(f["centre"]), "r": float(f["radius"]),
                                                    "inner": bool(f.get("inner"))}))
@@ -151,7 +151,9 @@ def _thread_pair(f: Face, g: Face):
     a1, a2 = f.d["ax"], g.d["ax"]
     if abs(abs(np.dot(a1, a2)) - 1) > 1 - math.cos(ANG_TOL):
         return None
-    if not (THREAD_MIN <= (f.d["r"] - g.d["r"]) / f.d["r"] <= THREAD_MAX):
+    # a hole the engine tags as threaded ("thread": "M4x0.7") may be drawn at nominal size
+    tagged = bool(g.d.get("thread")) and -PRESS_MAX <= g.d["r"] - f.d["r"] <= FIT_MAX
+    if not tagged and not (THREAD_MIN <= (f.d["r"] - g.d["r"]) / f.d["r"] <= THREAD_MAX):
         return None
     w = g.d["o"] - f.d["o"]
     if np.linalg.norm(w - np.dot(w, a1) * a1) > LINE_TOL:
@@ -397,10 +399,10 @@ def _classify(a: str, b: str, fd: dict) -> Seat | None:
     if fd.get("thread"):
         x, y, (o, ax) = fd["thread"][0]
         pct = 100 * (x.d["r"] - y.d["r"]) / x.d["r"]
+        why = (f"its hole is tagged {y.d['thread']}" if y.d.get("thread") else
+               f"its {2 * y.d['r'] * 1e3:.3g} mm hole is {pct:.0f} % under the {2 * x.d['r'] * 1e3:.3g} mm shaft, a tap-drill size")
         seat = Seat("", a, b, "fixed", frame_from_axis(o, ax), radius=float(x.d["r"]), fit="thread",
-                    faces=[ref(x), ref(y)],
-                    notes=[f"threaded: {x.inst} screws into {y.inst} (its {2 * y.d['r'] * 1e3:.3g} mm hole is "
-                           f"{pct:.0f} % under the {2 * x.d['r'] * 1e3:.3g} mm shaft, a tap-drill size); fixed"])
+                    faces=[ref(x), ref(y)], notes=[f"threaded: {x.inst} screws into {y.inst} ({why}); fixed"])
         seat.fastened = f"{x.inst} screws into {y.inst}"
         return seat
     if fd["cyl"]:

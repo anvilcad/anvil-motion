@@ -355,9 +355,12 @@ def test_a_bolt_clamps_its_stack_and_a_shoulder_screw_does_not():
     from shapes import ALU, STEEL, box, bore_y, pin_y, stop_y
     from anvil_motion.assembly import load
 
-    def asm(head_gap):
+    def asm(head_gap, nominal=False):
         base = box("base", (0.04, 0.01, 0.04), centre=(0, -0.005, 0), grounded=True, rho=ALU, collide=False)
-        base["faces"] += [bore_y(0.00165, -0.01, 0.0, ref="tapped"), stop_y(0.0, 1, half=0.02, ref="top")]
+        hole = bore_y(0.002 if nominal else 0.00165, -0.01, 0.0, ref="tapped")
+        if nominal:
+            hole["thread"] = "M4x0.7"
+        base["faces"] += [hole, stop_y(0.0, 1, half=0.02, ref="top")]
         plate = box("plate", (0.03, 0.005, 0.03), centre=(0, 0.0025, 0), rho=ALU, collide=False)
         plate["faces"] += [bore_y(0.0022, 0.0, 0.005, ref="hole"), stop_y(0.0, -1, half=0.015, ref="bottom"),
                            stop_y(0.005, 1, half=0.015, ref="top")]
@@ -366,6 +369,9 @@ def test_a_bolt_clamps_its_stack_and_a_shoulder_screw_does_not():
         return load({"instances": [base, plate, bolt], "surfaces": []})
 
     tight = {s["id"]: s for s in asm(0.0).seats}
+    tagged = {s["id"]: s for s in asm(0.0, nominal=True).seats}  # tapped hole drawn at M4 size, tagged
+    assert tagged["base~m4"]["fit"] == "thread" and "tagged M4x0.7" in " ".join(tagged["base~m4"]["notes"])
+    assert tagged["m4~plate"]["kind"] == "fixed"
     loose = {s["id"]: s for s in asm(0.5e-3).seats}
     print("\nbolted:", {k: (v["kind"], v["description"]) for k, v in tight.items()})
     print("shoulder gap:", {k: (v["kind"], v["description"]) for k, v in loose.items()})
