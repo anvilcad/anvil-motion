@@ -142,13 +142,25 @@ def test_shared_time_grid_cases_on_motions_entry_point():
                 time_grid(block, {})
         else:
             got = time_grid(block, {})
-            assert len(got) == len(want) and all(abs(a - c) < 1e-12 and abs(b - d) < 1e-15 for (a, b), (c, d) in zip(got, want)), (block, got)
+            blocks = block["segments"] if "segments" in block else [block]
+            assert len(got) == len(want)
+            for (a, b), (c, d), blk in zip(got, want, blocks):
+                assert abs(a - c) < 1e-12, (block, got)
+                if "steps" in blk or "dt" in blk:
+                    assert abs(b - d) < 1e-15, (block, got)  # the same grammar, the same step
+                else:
+                    assert b <= 1e-3 + 1e-15, (block, got)  # motion's default (1 ms), by design
 
 
 def test_motion_limits_on_top_of_the_shared_grammar():
     import pytest
     from anvil_lang.expr import StudyError
     asm = load(arm_spec())
-    for tb in ({"end": "2 s"}, {"end": "60 s", "steps": 100}, {"segments": [{"end": "1 s"}]}):  # 20 ms, 0.6 s, 0.1 s steps
+    # an end alone keeps motion's 1 ms default (it ran yesterday; the shared 100-step default would refuse it)
+    c = compile_study({**SERVO, "time": {"end": "2 s"}}, asm.seat_map, asm.instance_ids)
+    assert c.grid == [(2.0, 0.001)] and "the motion default" in c.time_notes[0]
+    c = compile_study({**SERVO, "time": {"segments": [{"end": "1 s"}, {"end": "1.5 s", "dt": "0.5 ms"}]}}, asm.seat_map, asm.instance_ids)
+    assert c.grid == [(1.0, 0.001), (1.5, 0.0005)]
+    for tb in ({"end": "60 s", "steps": 100}, {"end": "1 s", "dt": "20 ms"}):  # 0.6 s and 20 ms steps
         with pytest.raises(StudyError, match="motion steps physics at 10 us .. 10 ms: give more steps or a smaller dt"):
             compile_study({**SERVO, "time": tb}, asm.seat_map, asm.instance_ids)

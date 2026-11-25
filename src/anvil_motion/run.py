@@ -546,7 +546,7 @@ class Run:
         d = mujoco.MjData(m)
         mujoco.mj_forward(m, d)
         sio = {s["id"]: SeatIO(b, s) for s in self.seats}
-        notes: list[str] = list(c.warnings) if c else []
+        notes: list[str] = (list(c.warnings) + list(c.time_notes)) if c else []
 
         # Default friction (Bogdan: "friction applies like normal"): Coulomb at every seat a
         # study does not brake itself, mu from the seat's surface conditions.
