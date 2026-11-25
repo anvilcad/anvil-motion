@@ -32,6 +32,11 @@ PRESS_MAX = 0.05e-3  # largest interference that still counts as a press fit
 LINE_TOL = 0.2e-3  # axis lines further apart than this (plus the clearance) do not seat
 ANG_TOL = math.radians(0.5)
 TOUCH_TOL = 0.2e-3  # plane faces closer than this are in contact
+# End play (exo-trial M15): real hinges have axial play, and 0.5 mm of it made a hinge "cylindrical".
+# A shaft held between two facing stops whose gaps add up to at most END_PLAY_MAX is a hinge (the play
+# is named in its text, not simulated, like radial clearance); more, and it slides between the stops.
+END_PLAY_MAX = 1.0e-3
+NEAR_MAX = 5e-3  # facing stops this far away still bound a sliding seat's travel
 
 
 @dataclass
@@ -55,6 +60,7 @@ class Seat:
     faces: list[dict] = field(default_factory=list)
     limits: dict | None = None  # along/about z, SI
     notes: list[str] = field(default_factory=list)
+    end_play: float = 0.0  # m of axial play a hinge has between its stops (not simulated)
 
     def freedoms(self) -> list[dict]:
         z = self.frame.rot([0, 0, 1]).tolist()
@@ -73,7 +79,8 @@ class Seat:
         return {"id": self.id, "a": self.a, "b": self.b, "kind": self.kind, "description": describe_seat(self),
                 "frame": self.frame.to_dict(),
                 "freedoms": self.freedoms(), "clearance": self.clearance, "fit": self.fit,
-                "radius": self.radius, "faces": self.faces, "limits": self.limits, "notes": self.notes}
+                "radius": self.radius, "faces": self.faces, "limits": self.limits, "notes": self.notes,
+                "end_play": self.end_play}
 
 
 def _unit(v) -> np.ndarray:
@@ -128,11 +135,14 @@ def _cyl_pair(f: Face, g: Face):
     return clr, f.d["o"], a1, (lo, hi), (float(s1[0]), float(s1[1])), (float(s2[0]), float(s2[1]))
 
 
-def _plane_contact(f: Face, g: Face) -> bool:
+def _plane_gap(f: Face, g: Face) -> float | None:
+    """Free space between two facing plane faces whose extents overlap (negative: they interpenetrate),
+    or None when they do not face each other."""
     if np.dot(f.d["n"], g.d["n"]) > -math.cos(ANG_TOL):
-        return False
-    if abs(np.dot(g.d["o"] - f.d["o"], f.d["n"])) > TOUCH_TOL:
-        return False
+        return None
+    gap = float(np.dot(g.d["o"] - f.d["o"], f.d["n"]))
+    if gap < -TOUCH_TOL or gap > NEAR_MAX:
+        return None
     # Overlap of the two extents, projected on f's (u, v) axes (bounding boxes: conservative).
     def box(face, ua, va):
         (u0, u1), (v0, v1) = face.d["ext"]
@@ -142,7 +152,14 @@ def _plane_contact(f: Face, g: Face) -> bool:
         return min(pu), max(pu), min(pv), max(pv)
     a = box(f, f.d["u"], f.d["v"])
     b = box(g, f.d["u"], f.d["v"])
-    return min(a[1], b[1]) - max(a[0], b[0]) > 1e-6 and min(a[3], b[3]) - max(a[2], b[2]) > 1e-6
+    if min(a[1], b[1]) - max(a[0], b[0]) > 1e-6 and min(a[3], b[3]) - max(a[2], b[2]) > 1e-6:
+        return gap
+    return None
+
+
+def _plane_contact(f: Face, g: Face) -> bool:
+    gap = _plane_gap(f, g)
+    return gap is not None and abs(gap) <= TOUCH_TOL
 
 
 def _interval_along(face: Face, d: np.ndarray, origin: np.ndarray) -> tuple[float, float]:
@@ -160,7 +177,7 @@ def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded
     raw: list[tuple[str, str, dict]] = []  # (i, j, info) unordered pair, info per pair
     notes: list[str] = []
     for i, j in combinations(sorted(instances), 2):
-        found: dict = {"cyl": [], "sph": [], "planes": []}
+        found: dict = {"cyl": [], "sph": [], "planes": [], "near": []}
         for f in wf[i]:
             for g in wf[j]:
                 for x, y in ((f, g), (g, f)):
@@ -172,8 +189,12 @@ def recognise(instances: dict[str, Pose], faces: dict[str, list[dict]], grounded
                         clr = y.d["r"] - x.d["r"]
                         if -PRESS_MAX <= clr <= FIT_MAX and np.linalg.norm(x.d["c"] - y.d["c"]) <= LINE_TOL + max(clr, 0):
                             found["sph"].append((x, y, clr))
-                if f.type == "plane" and g.type == "plane" and _plane_contact(f, g):
-                    found["planes"].append((f, g))
+                if f.type == "plane" and g.type == "plane":
+                    gap = _plane_gap(f, g)
+                    if gap is not None and abs(gap) <= TOUCH_TOL:
+                        found["planes"].append((f, g))
+                    elif gap is not None and gap > TOUCH_TOL:
+                        found["near"].append((f, g, gap))
         if found["cyl"] or found["sph"] or found["planes"]:
             raw.append((i, j, found))
 
@@ -241,26 +262,50 @@ def _classify(a: str, b: str, fd: dict) -> Seat | None:
         if clr < 0:
             seat.kind = "fixed"
             seat.notes.append(f"press fit: {(-clr) * 1e6:.0f} um interference; treated as fixed")
-        elif len(sides) < 2:
-            seat.kind = "cylindrical"
-            # Travel of the MOVING part b along ax (the seat frame's z is ax), from where it sits now.
-            # The shaft's travel relative to the bore, in its own axis coordinate: inside the bore it may
-            # slide until it reaches either end of the bore (a piston); partly in, until it disengages.
-            lo_t = min(0.0, s2[0] - s1[0])
-            hi_t = max(0.0, s2[1] - s1[1])
-            if hi_t - lo_t < 1e-9:
-                lo_t, hi_t = s2[0] - s1[1], s2[1] - s1[0]
-            if x.inst != b:  # the bore is the moving part: its travel is the shaft's, reversed
-                lo_t, hi_t = -hi_t, -lo_t
-            # A stop: b's flat face with normal n touching the other part blocks b moving along n.
-            # sides holds sign(n . ax), so +1 blocks +ax travel and -1 blocks -ax travel.
-            if 1 in sides:
-                hi_t = 0.0
-            if -1 in sides:
-                lo_t = 0.0
-            seat.limits = {"min": float(lo_t), "max": float(hi_t)}
-            seat.notes.append("no axial stop on " + ("either side" if not sides else "one side") +
-                              "; it slides along the axis and disengages at the end of the overlap")
+        else:
+            # Facing stops a little way off on the sides nothing touches: end play (M15).
+            near: dict[int, float] = {}
+            for f, g, gap in fd.get("near", []):
+                if abs(np.dot(f.d["n"], ax)) <= math.cos(ANG_TOL):
+                    continue
+                sd = int(np.sign(np.dot(f.d["n"] if f.inst == b else g.d["n"], ax)))
+                if sd not in sides:
+                    near[sd] = min(near.get(sd, math.inf), gap)
+            captured = sides | set(near)
+            play = sum(near.values())
+            if len(captured) == 2 and play <= END_PLAY_MAX + 1e-9:
+                if play > 0:
+                    seat.notes.append(f"end play {play * 1e3:.2f} mm: it can slide {play * 1e3:.2f} mm along its axis "
+                                      "between its stops; simulated as a hinge (the sliding is not simulated)")
+                    seat.end_play = float(play)
+            else:
+                seat.kind = "cylindrical"
+                # Travel of the MOVING part b along ax (the seat frame's z is ax), from where it sits now.
+                # The shaft's travel relative to the bore, in its own axis coordinate: inside the bore it may
+                # slide until it reaches either end of the bore (a piston); partly in, until it disengages.
+                lo_t = min(0.0, s2[0] - s1[0])
+                hi_t = max(0.0, s2[1] - s1[1])
+                if hi_t - lo_t < 1e-9:
+                    lo_t, hi_t = s2[0] - s1[1], s2[1] - s1[0]
+                if x.inst != b:  # the bore is the moving part: its travel is the shaft's, reversed
+                    lo_t, hi_t = -hi_t, -lo_t
+                # A stop: b's flat face with normal n touching the other part blocks b moving along n.
+                # sides holds sign(n . ax), so +1 blocks +ax travel and -1 blocks -ax travel.
+                if 1 in sides:
+                    hi_t = 0.0
+                if -1 in sides:
+                    lo_t = 0.0
+                if 1 in near:
+                    hi_t = min(hi_t, near[1])
+                if -1 in near:
+                    lo_t = max(lo_t, -near[-1])
+                seat.limits = {"min": float(lo_t), "max": float(hi_t)}
+                if len(captured) == 2:
+                    seat.notes.append(f"end play {play * 1e3:.2f} mm, over the {END_PLAY_MAX * 1e3:.0f} mm a hinge "
+                                      f"allows: it turns and slides {(hi_t - lo_t) * 1e3:.2f} mm along its axis between its stops")
+                else:
+                    seat.notes.append("no axial stop on " + ("either side" if not captured else "one side") +
+                                      "; it slides along the axis and disengages at the end of the overlap")
         if clr > 0:
             seat.notes.append(f"radial clearance {clr * 1e3:.3f} mm (not simulated as play)")
         return seat
@@ -457,6 +502,10 @@ def describe_seat(s: "Seat") -> str:
     what = {"hinge": f"{r}bore", "cylindrical": f"{r}bore", "ball": f"{r}socket", "slider": "channel",
             "fixed": "fit"}.get(s.kind, "seat")
     play = f", {s.clearance * 1e3:.3g} mm play" if s.clearance > 0 else (", press fit" if s.fit == "press" else "")
+    if s.kind == "hinge" and s.end_play > 0:
+        play += f", {s.end_play * 1e3:.3g} mm end play"
+    elif s.kind == "cylindrical" and s.limits:
+        play += f", sliding {(s.limits['max'] - s.limits['min']) * 1e3:.3g} mm along it"
     return f"{s.b} {_freedom_words(s.kind)} in {s.a}'s {what}{play}"
 
 

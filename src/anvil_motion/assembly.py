@@ -16,7 +16,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 
-from .model import Built, build
+from .model import AssemblyError, Built, build
 from .seats import joints_for_model, recognise
 from .spatial import Pose
 
@@ -111,6 +111,11 @@ def load(spec: dict, options: dict | None = None) -> Assembly:
     grounded = [i["id"] for i in insts if i.get("grounded")] or ([insts[0]["id"]] if insts else [])
     coms = {i["id"]: poses[i["id"]].apply(i.get("com", [0, 0, 0])) for i in insts}
     seats, notes = recognise(poses, faces, grounded, coms)
+    # M15: overlapping solids first, by name and place: everything downstream (seats, joints, loops,
+    # contacts) misreads them, and the error that surfaces names the symptom.
+    from .overlap import describe, find_overlaps
+    overlaps = find_overlaps(insts, poses)
+    notes = [describe(o) for o in overlaps] + notes
     # M17: a seat between two grounded parts can never move; say so instead of listing it silently.
     for st in seats:
         if st.a in grounded and st.b in grounded and st.kind != "fixed":
@@ -129,7 +134,12 @@ def load(spec: dict, options: dict | None = None) -> Assembly:
                   "joints": joints_for_model([st for st in seats if not (st.a in grounded and st.b in grounded)]),
                   "thrust_pairs": thrust}
     notes = notes + thrust_notes + fric_notes
-    built = build(model_spec, options)
+    try:
+        built = build(model_spec, options)
+    except AssemblyError as e:
+        if overlaps:
+            raise AssemblyError("; ".join(describe(o) for o in overlaps) + f". (Building the model then failed: {e})") from e
+        raise
     if not insts:
         # An empty assembly is where every project starts: not an error (Ask got "assembly has no
         # instances" as an error and gave up); say what to do instead.

@@ -253,3 +253,46 @@ def test_a_seat_between_two_grounded_parts_is_flagged():
     a = load({"instances": [blk, pin], "surfaces": []})
     assert any("both parts are held in place" in w for w in a.warnings), a.warnings
     assert "both parts are held in place" in " ".join(a.seats[0]["notes"])
+
+
+def test_end_play_keeps_a_hinge_and_says_so():
+    """exo-trial M15: 0.5 mm end play made a hinge cylindrical; real hinges always have some."""
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parents[1] / "examples"))
+    from shapes import ALU, box, bore_y, pin_y, stop_y
+    from anvil_motion.assembly import load
+
+    def seat_with(play):
+        block = box("block", (0.04, 0.02, 0.04), grounded=True, rho=ALU, collide=False)
+        block["faces"] += [bore_y(0.0041, -0.01, 0.01), stop_y(0.01, 1, half=0.02, ref="front"),
+                           stop_y(-0.01, -1, half=0.02, ref="back")]
+        arm = box("arm", (0.15, 0.02, 0.01), centre=(0.075, 0.021, 0), rho=ALU, collide=False)
+        arm["faces"] += [pin_y(0.004, -0.012 - play, 0.011), stop_y(0.01, -1, ref="shoulder"),
+                         stop_y(-0.01 - play, 1, ref="collar")]
+        a = load({"instances": [block, arm], "surfaces": []})
+        return a.seats[0]
+    out = {p: seat_with(p) for p in (0.0, 0.5e-3, 3e-3, 20e-3)}
+    for p, st in out.items():
+        print(f"\nend play {p * 1e3:.1f} mm: {st['kind']}: {st['description']}")
+    assert out[0.0]["kind"] == "hinge" and out[0.0]["end_play"] == 0
+    assert out[0.5e-3]["kind"] == "hinge" and abs(out[0.5e-3]["end_play"] - 0.5e-3) < 1e-6
+    assert "0.5 mm end play" in out[0.5e-3]["description"]
+    assert out[3e-3]["kind"] == "cylindrical"
+    assert abs((out[3e-3]["limits"]["max"] - out[3e-3]["limits"]["min"]) - 3e-3) < 1e-6, out[3e-3]["limits"]
+    assert any("between its stops" in n for n in out[3e-3]["notes"])
+    assert out[20e-3]["kind"] == "cylindrical"  # a stop too far away to count: slides until it disengages
+
+
+def test_overlapping_solids_are_reported_first():
+    """exo-trial M15: overlapping solids surfaced as a message about loops."""
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parents[1] / "examples"))
+    from shapes import box
+    from anvil_motion.assembly import load
+    a = box("a", (0.02, 0.02, 0.02), grounded=True)
+    for gap, expect in ((0.0, False), (0.001, False), (-0.002, True)):
+        b = box("b", (0.02, 0.02, 0.02), pos=(0.02 + gap, 0.005, 0))
+        w = load({"instances": [a, b], "surfaces": []}).warnings
+        assert any("a and b overlap" in x for x in w) == expect, (gap, w)

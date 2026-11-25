@@ -72,6 +72,12 @@ def test_committed_snap_is_what_runs(tmp_path):
                     # seats.list follows the engine right away (anvil-ba saw [] until a reload)
                     now = (await c.call("seats.list"))["result"]
                     assert [x["id"] for x in now] == ["pin/block"], now
+                    # a pin in a bore is not an overlap (M15's screen must stay quiet on real tessellations)
+                    import time as _t
+                    t_ov = _t.perf_counter()
+                    rl = (await c.call("assembly.load", engine=eurl))["result"]
+                    print(f"\nreload with the overlap screen: {1e3 * (_t.perf_counter() - t_ov):.0f} ms; warnings {rl['warnings']}")
+                    assert not any("overlap" in w for w in rl["warnings"]), rl["warnings"]
                     st = (await c.call("run.start", realtime=False, duration=0.5))["result"]
                     frames = []
                     while True:

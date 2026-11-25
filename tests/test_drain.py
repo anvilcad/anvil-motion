@@ -20,7 +20,7 @@ SPEC = Path(__file__).resolve().parents[1] / "examples" / "servo-arm.json"
 def test_sigterm_drains(tmp_path):
     spec = json.loads(SPEC.read_text())
     st = copy.deepcopy(spec["studies"][0])
-    st["time"] = {"end": "20 s", "dt": "1 ms"}  # ~1 s of work as a batch run
+    st["time"] = {"end": "120 s", "dt": "1 ms"}  # a few s of work as a batch run, so the drain outlasts the checks below
     spec["studies"] = [st]
     sp = tmp_path / "s.json"
     sp.write_text(json.dumps(spec))
