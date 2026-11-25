@@ -106,8 +106,11 @@ def cached(key: str) -> list[dict] | None:
     return pickle.loads(f.read_bytes()) if f.exists() else None
 
 
+WORKERS = 2  # CoACD is single-threaded; two leave a 6-core box's other cores for runs and the engine
+
+
 class Decomposer:
-    """One background worker (CoACD is CPU-heavy; one at a time keeps a run's cores free)."""
+    """Background CoACD workers, started at assembly.load so the pieces are usually ready by Play."""
 
     def __init__(self):
         self._pool: ProcessPoolExecutor | None = None
@@ -118,11 +121,14 @@ class Decomposer:
             return self.pending[key]
         if self._pool is None:
             import multiprocessing as mp
-            self._pool = ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn"))
+            self._pool = ProcessPoolExecutor(max_workers=WORKERS, mp_context=mp.get_context("spawn"))
         fut = self._pool.submit(_decompose, vertices, triangles, key)
         self.pending[key] = fut
         fut.add_done_callback(lambda f, k=key: self.pending.pop(k, None))
         return fut
+
+
+_convexity_memo: dict[str, float | None] = {}
 
 
 def prepare(spec: dict, decomposer: Decomposer | None) -> tuple[list[str], list[tuple[str, str, Future]]]:
@@ -140,7 +146,11 @@ def prepare(spec: dict, decomposer: Decomposer | None) -> tuple[list[str], list[
         key = mesh_key(col["vertices"], col["triangles"])
         ratio = col.get("convexity")
         if ratio is None:
-            ratio = convexity(col["vertices"], col["triangles"])
+            # memoised per mesh: Play called prepare two or three times, 250 ms each on three parts
+            ratio = _convexity_memo[key] if key in _convexity_memo else convexity(col["vertices"], col["triangles"])
+            _convexity_memo[key] = ratio
+            if len(_convexity_memo) > 512:
+                _convexity_memo.pop(next(iter(_convexity_memo)))
             col["convexity"] = ratio
         if ratio is None:
             warnings.append(f"{inst['id']}: its mesh is not a closed solid; it collides as its convex hull")

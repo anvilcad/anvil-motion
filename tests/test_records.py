@@ -54,3 +54,19 @@ def test_list_and_prune(tmp_path):
     assert no_tty.returncode == 1 and (runs / "r0").exists(), no_tty  # nothing deleted without a confirmation
     yes = subprocess.run(cli + ["prune", str(tmp_path), "--keep", "2", "--yes"], capture_output=True, text=True)
     assert yes.returncode == 0 and sorted(p.name for p in runs.iterdir()) == ["r3", "r4"], yes
+
+
+def test_unknown_format_is_refused(tmp_path):
+    import pytest
+    from anvil_motion.records import RecordFormatError
+    write_run(tmp_path / "r", fake_result(10))
+    f = tmp_path / "r" / "series.bin"
+    raw = f.read_bytes()
+    n = int.from_bytes(raw[:4], "little")
+    hdr = json.loads(raw[4:4 + n])
+    assert hdr["format"] == 1
+    hdr["format"] = 2
+    h2 = json.dumps(hdr).encode()
+    f.write_bytes(len(h2).to_bytes(4, "little") + h2 + raw[4 + n:])
+    with pytest.raises(RecordFormatError, match="format 2"):
+        read_result(tmp_path / "r")

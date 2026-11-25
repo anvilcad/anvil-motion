@@ -181,6 +181,8 @@ class Service:
         if spec is None:
             raise RpcError("validation", "no assembly: pass spec, spec_file or engine")
         sess.raw_spec = spec
+        if self._spare is None:  # a warm run process before the first Play (cold: ~0.6 s)
+            self._spare = self._spawn_child()
         spec, col_warnings = await self._collision(sess, spec)
         key = spec_hash(spec)
         asm = self.cache.get(key)
@@ -642,11 +644,14 @@ class Service:
         return out
 
     def _load_recorded(self, run_id: str) -> dict | None:
-        from .records import dir_bytes, read_result
+        from .records import RecordFormatError, dir_bytes, read_result
         d = self.s.runs_dir
         if not d or not (d / run_id).is_dir():
             return None
-        res = read_result(d / run_id)
+        try:
+            res = read_result(d / run_id)
+        except RecordFormatError as e:
+            raise RpcError("validation", str(e)) from e
         if res is not None:
             res["disk"] = {"bytes": dir_bytes(d / run_id), "path": str(d / run_id)}
         return res

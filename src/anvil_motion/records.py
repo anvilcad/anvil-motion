@@ -22,11 +22,16 @@ from pathlib import Path
 
 import numpy as np
 
+FORMAT = 1  # major version of series.bin / poses.bin (CONTRACT r77, 51.5); a reader refuses a newer one
 PROJECT_RUNS_WARN = 1 << 30  # a project's recorded runs above this get a warning before each run
 
 
+class RecordFormatError(ValueError):
+    pass
+
+
 def _write_block(path: Path, header: dict, arr: np.ndarray, dtype: str) -> None:
-    hdr = json.dumps(header).encode()
+    hdr = json.dumps({"format": FORMAT, **header}).encode()
     tmp = path.with_suffix(".tmp")
     with open(tmp, "wb") as f:
         f.write(len(hdr).to_bytes(4, "little"))
@@ -40,6 +45,10 @@ def _read_block(path: Path, dtype: str) -> tuple[dict, np.ndarray]:
     raw = path.read_bytes()
     n = int.from_bytes(raw[:4], "little")
     hdr = json.loads(raw[4:4 + n])
+    fmt = int(hdr.get("format", 1))  # files written before r77 carry no format: they are format 1
+    if fmt > FORMAT:
+        raise RecordFormatError(f"{path} is recording format {fmt}; this anvil-motion reads format {FORMAT} and older: "
+                                "update anvil-motion (ownbox update anvil-motion)")
     return hdr, np.frombuffer(raw[4 + n:], dtype)
 
 

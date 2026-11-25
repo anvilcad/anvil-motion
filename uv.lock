@@ -5,7 +5,7 @@ requires-python = ">=3.14"
 [[package]]
 name = "anvil-lang"
 version = "0.1.0"
-source = { git = "ssh://git@github.com/BogdanStamenovic/anvil-lang.git?rev=6330ff85a4e6fd0080fcb69f9bdb390308862470#6330ff85a4e6fd0080fcb69f9bdb390308862470" }
+source = { git = "ssh://git@github.com/BogdanStamenovic/anvil-lang.git?rev=1ceb59b1d1a021a5edf6a3b1a76dc25a569979cf#1ceb59b1d1a021a5edf6a3b1a76dc25a569979cf" }
 dependencies = [
     { name = "cantera" },
     { name = "numpy" },
@@ -41,7 +41,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anvil-lang", git = "ssh://git@github.com/BogdanStamenovic/anvil-lang.git?rev=6330ff85a4e6fd0080fcb69f9bdb390308862470" },
+    { name = "anvil-lang", git = "ssh://git@github.com/BogdanStamenovic/anvil-lang.git?rev=1ceb59b1d1a021a5edf6a3b1a76dc25a569979cf" },
     { name = "cantera", specifier = ">=3.2.0" },
     { name = "coacd", specifier = ">=1.0.14" },
     { name = "mujoco", specifier = ">=4.0.1" },
