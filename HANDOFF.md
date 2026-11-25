@@ -24,7 +24,7 @@ section 51 (51.10 = as built).
 
 | | State |
 |---|---|
-| M1: assembly data, joints from geometry, drag | **Done end to end**: anvil-19 confirmed it through the UI (drag the pin in, snap, Play; the pin rests on its head). tests/test_engine_path.py runs the same path against a real engine (scripts/test-engine.sh pins it). |
+| M1: assembly data, joints from geometry, drag | **Done end to end**: anvil-19 confirmed it through the UI (drag the pin in, snap, Play; the pin rests on its head). tests/test_engine_path.py runs the same path against a real engine (scripts/test-engine.sh prints the installed engine, or one pinned to a commit). |
 | M2: play; pendulum within 1 %, four-bar within 0.5° | Done: +0.046 %, 0.017°. |
 | M3: servo driven by firmware; stall flagged with numbers | Done: demo 1 settles within 0.0008°; a stall fails its requirement with numbers. |
 | M4: conditions, sweeps, Ask builds assemblies | Conditions and sweeps are live (CONTRACT 54; the SG90 boundary is 166.4 g against 165.9 g by hand). Ask: anvil-ba has the guide (docs/AUTHORING.md), three graded cases (docs/EVAL_CASES.md, bench/ground_truth.py) and MCP tools. Its prompt and eval are anvil-ba's. |
