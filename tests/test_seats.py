@@ -199,3 +199,45 @@ def test_suggest_seats_a_pin_from_anywhere():
     assert best["kind"] == "cylindrical" and "bore" in best["description"]
     # one of them is the head-down, flush seat we know: z = -0.010, upright
     assert any(abs(c["pose"]["pos"][2] + 0.010) < 1e-9 and abs(c["pose"]["pos"][0]) < 1e-9 for c in sug), sug
+
+
+def test_flush_contact_across_a_hinge_axis_does_not_brake():
+    """exo-trial F12/M16: a grounded plate touching a hinged arm flush across the hinge axis held it
+    still (0.001 rad against 0.57 rad without the plate) through friction at an indeterminate load."""
+    import asyncio
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).resolve().parents[1] / "examples"))
+    from shapes import ALU, box, bore_y, pin_y, stop_y
+    from anvil_motion.assembly import load
+    from anvil_motion.run import Run, RunOptions
+    from anvil_motion.study import compile_study
+
+    def spec(with_plate):
+        q = list(axis_angle_quat([1, 0, 0], math.pi / 2))  # the y-axis fixtures turned so the hinge axis is z
+        block = box("block", (0.04, 0.02, 0.04), grounded=True, rho=ALU, collide=False)
+        block["faces"] += [bore_y(0.0041, -0.01, 0.01), stop_y(0.01, 1, half=0.02, ref="front"), stop_y(-0.01, -1, half=0.02, ref="back")]
+        arm = box("arm", (0.15, 0.02, 0.01), centre=(0.075, 0.021, 0), rho=ALU, friction=None)
+        arm["faces"] += [pin_y(0.004, -0.012, 0.011), stop_y(0.01, -1, ref="shoulder"), stop_y(-0.01, 1, ref="collar")]
+        for i in (block, arm):
+            i["pose"]["quat"] = q
+        insts = [block, arm]
+        if with_plate:
+            zmin = min(Pose(arm["pose"]["pos"], q).apply(v)[2] for v in arm["collision"]["vertices"])
+            plate = box("plate", (0.3, 0.3, 0.01), pos=(0.1, 0, zmin - 0.005 + 1e-5), grounded=True, rho=ALU, friction=0.8)
+            insts.append(plate)
+        return {"instances": insts, "surfaces": []}
+
+    study = {"id": "p", "kind": "motion", "constants": [{"name": "T1", "value": "0.05 N*m", "source": "probe"}],
+             "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
+             "equations": [{"id": "a", "kind": "algebraic", "expr": "th = angle(arm/block)"}],
+             "apply": [{"torque": "T1", "on": "arm/block"}], "time": {"end": "0.3 s", "dt": "1 ms"}}
+    out = {}
+    for wp in (True, False):
+        a = load(spec(wp))
+        c = compile_study(study, a.seat_map, a.instance_ids)
+        r = asyncio.run(Run("t", a.built, c, a.seats, [], RunOptions(realtime=False), faces=a.faces).execute())
+        out[wp] = (r["series"]["th"]["v"][-1], a.warnings)
+    print(f"\nflush plate across the axis: {out[True][0]:.5f} rad with, {out[False][0]:.5f} without")
+    assert abs(out[True][0] - out[False][0]) < 1e-3 * abs(out[False][0]), out
+    assert any("across the axis of seat arm/block" in w for w in out[True][1]), out[True][1]

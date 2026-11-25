@@ -176,10 +176,18 @@ def build(asm: dict, options: dict | None = None) -> Built:
                 mesh.uservert = np.asarray(sh["vertices"], float).reshape(-1)
                 if sh.get("triangles"):
                     mesh.userface = np.asarray(sh["triangles"], int).reshape(-1)
-                geom = b.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh.name)
+                geom = b.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh.name, name=f"{inst_id}__geom{n}")
                 geom.mass = 0
                 geom.density = 0
-                geom.friction = np.array([float(inst.get("friction", 0.8)), 0.005, 0.0001])
+                # Contact friction comes from data (the instance's "friction", set by assembly.load from
+                # the faces' surface records) or is zero: a hard-coded 0.8 once held a thigh strut still
+                # with friction nobody had chosen (exo-trial F12).
+                mu_c = float(inst.get("friction") or 0.0)
+                geom.friction = np.array([mu_c, 0.005, 0.0001])
+                # Frictionless means a normal-only contact (condim 1): MuJoCo's pyramidal cone with
+                # mu = 0 is degenerate, and a ball resting in a slot was thrown out at 247 m/s with it.
+                # (Two geoms combine by the larger condim, so a frictional partner still gets friction.)
+                geom.condim = 1 if mu_c == 0.0 else 3
                 # Stiffer than MuJoCo's default 0.02 s: a 70 g ball landing at 3 m/s sank 2.3 mm with it.
                 geom.solref = np.array([max(CONTACT_TIMECONST, 2 * spec.option.timestep), 1.0])
         bodies[inst_id] = b
@@ -286,6 +294,21 @@ def build(asm: dict, options: dict | None = None) -> Built:
     for j in joints:
         if insts[j["a"]].get("collision") and insts[j["b"]].get("collision"):
             spec.add_exclude(bodyname1=j["a"], bodyname2=j["b"])
+
+    # Thrust pairs (assembly.load finds them): a part flush on another across the axis of a hinge that
+    # already holds it axially. Their contact load is statically indeterminate (the hinge's stops and
+    # the face share it however the solver likes), so they keep a normal-only contact and no friction.
+    for pa, pb in asm.get("thrust_pairs", []):
+        ga = [g for g in range(len((insts[pa].get("collision") or {}).get("pieces") or [1]))]
+        gb = [g for g in range(len((insts[pb].get("collision") or {}).get("pieces") or [1]))]
+        if not (insts[pa].get("collision") and insts[pb].get("collision")):
+            continue
+        spec.add_exclude(bodyname1=pa, bodyname2=pb)
+        for x in ga:
+            for y in gb:
+                pr = spec.add_pair(geomname1=f"{pa}__geom{x}", geomname2=f"{pb}__geom{y}")
+                pr.condim = 1
+                pr.solref = np.array([max(CONTACT_TIMECONST, 2 * spec.option.timestep), 1.0])
 
     # Loop closures stiff: MuJoCo's default solref (0.02 s) let a four-bar's loop open
     # 12 mm and its rocker drift 0.7 deg; 2*timestep (the stable minimum) gives 0.07 mm

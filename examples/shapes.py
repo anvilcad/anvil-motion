@@ -12,7 +12,7 @@ def _box_inertia(m, a, b, c):
     return (m / 12 * np.diag([b * b + c * c, a * a + c * c, a * a + b * b])).tolist()
 
 
-def box(id, size, pos=(0, 0, 0), centre=(0, 0, 0), mass=None, rho=ABS, grounded=False, collide=True, friction=0.5):
+def box(id, size, pos=(0, 0, 0), centre=(0, 0, 0), mass=None, rho=ABS, grounded=False, collide=True, friction=0.5):  # friction None: from data
     """A box of `size`, its centre at `centre` in the instance frame, the instance at `pos`."""
     a, b, c = size
     m = mass if mass is not None else rho * a * b * c

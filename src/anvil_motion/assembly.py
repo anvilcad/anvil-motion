@@ -46,6 +46,64 @@ def spec_hash(spec: dict) -> str:
     return hashlib.sha256(json.dumps(spec, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def _thrust_pairs(poses, faces, seats) -> tuple[list, list[str]]:
+    """Unseated pairs touching flush across the axis of a hinge that holds one of them axially."""
+    import math
+
+    import numpy as np
+
+    from .seats import ANG_TOL, _plane_contact, world_faces
+    seated = {frozenset((s.a, s.b)) for s in seats}
+    hinges = [s for s in seats if s.kind == "hinge"]
+    out, notes = [], []
+    ids = sorted(poses)
+    wf = {i: [f for f in world_faces(i, poses[i], faces.get(i, [])) if f.type == "plane"] for i in ids}
+    for x in range(len(ids)):
+        for y in range(x + 1, len(ids)):
+            i, j = ids[x], ids[y]
+            if frozenset((i, j)) in seated:
+                continue
+            for h in hinges:
+                if h.b not in (i, j):
+                    continue
+                ax = h.frame.rot([0, 0, 1])
+                hit = any(_plane_contact(f, g) and abs(float(np.dot(f.d["n"], ax))) > math.cos(ANG_TOL)
+                          for f in wf[i] for g in wf[j])
+                if hit:
+                    out.append([i, j])
+                    other = j if h.b == i else i
+                    notes.append(f"{other} touches {h.b} flush across the axis of seat {h.id}, which already holds it "
+                                 "axially: that contact is simulated without friction (its load would be statically "
+                                 "indeterminate)")
+                    break
+    return out, notes
+
+
+def _contact_friction(insts, surfaces) -> tuple[dict, list[str]]:
+    """Contact friction per instance from its faces' surface records (the highest dry value, or the
+    lowest lubricated one); none recorded: frictionless, and the notes say so."""
+    from .surfaces import resolve
+    by: dict[str, list] = {}
+    for s in resolve(surfaces or []):
+        mu = s.get("mu_kinetic") if s.get("mu_kinetic") is not None else s.get("mu_static")
+        if mu is not None and s.get("instance"):
+            lub = any(w in str(s.get("condition") or s.get("record") or "").lower() for w in ("grease", "oil", "lubric"))
+            by.setdefault(s["instance"], []).append((float(mu), lub))
+    out, missing = {}, []
+    for i in insts:
+        if i.get("friction") is not None or not i.get("collision"):
+            continue
+        c = by.get(i["id"])
+        if c:
+            lub = [m for m, l in c if l]
+            out[i["id"]] = min(lub) if lub else max(m for m, _ in c)
+        else:
+            missing.append(i["id"])
+    notes = ([f"contact friction: no surface data for {', '.join(missing)}; their contacts are frictionless "
+              "(set a surface condition on their faces for friction)"] if missing else [])
+    return out, notes
+
+
 def load(spec: dict, options: dict | None = None) -> Assembly:
     insts = spec.get("instances") or []
     poses = {i["id"]: Pose.from_dict(i.get("pose")) for i in insts}
@@ -53,9 +111,14 @@ def load(spec: dict, options: dict | None = None) -> Assembly:
     grounded = [i["id"] for i in insts if i.get("grounded")] or ([insts[0]["id"]] if insts else [])
     coms = {i["id"]: poses[i["id"]].apply(i.get("com", [0, 0, 0])) for i in insts}
     seats, notes = recognise(poses, faces, grounded, coms)
+    thrust, thrust_notes = _thrust_pairs(poses, faces, seats)
+    fric, fric_notes = _contact_friction(insts, spec.get("surfaces", []))
     model_spec = {"name": spec.get("name", "assembly"),
-                  "instances": [{**i, "grounded": i["id"] in grounded} for i in insts],
-                  "joints": joints_for_model(seats)}
+                  "instances": [{**i, "grounded": i["id"] in grounded,
+                                 **({"friction": fric[i["id"]]} if i.get("friction") is None and i["id"] in fric else {})}
+                                for i in insts],
+                  "joints": joints_for_model(seats), "thrust_pairs": thrust}
+    notes = notes + thrust_notes + fric_notes
     built = build(model_spec, options)
     if not insts:
         # An empty assembly is where every project starts: not an error (Ask got "assembly has no
