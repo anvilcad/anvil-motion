@@ -69,39 +69,56 @@ def swept_clearance(built: Built, seat: dict, seats: list[dict], lo: float, hi: 
                 dmin, pair, pt = dist, (a, b), fromto.copy()
         return dmin, pair, pt
 
-    prev_v = None
+    v_now = q0 * sign  # where the seat is now: contact is first met going OUT from here, each way
     for v in vals:
         dmin, pair, pt = measure(float(v))
         samples.append({"value": float(v), "min_mm": None if not np.isfinite(dmin) or dmin >= distmax else round(1e3 * dmin, 3),
                         "pair": list(pair) if pair and dmin < distmax else None})
-        if dmin <= 0 and first_touch is None:
-            v_hit = float(v)
-            if prev_v is not None:  # bisect between the last clear sample and this one
-                lo_v, hi_v = prev_v, v_hit
+        if dmin < best[0]:
+            best = (dmin, float(v), (list(pair), [round(1e3 * float(x), 1) for x in pt[:3]]) if pair else None)
+
+    def first_from(start: float, ordered) -> dict | None:
+        """Walk the samples from `start` outward; bisect the first clear -> touching step."""
+        prev_v = start
+        d0 = measure(start)[0]
+        if d0 <= 0:
+            return {"value": start, "pair": list(measure(start)[1]), "at_mm": None, "already_touching": True}
+        for v in ordered:
+            dmin, pair, pt = measure(float(v))
+            if dmin <= 0:
+                lo_v, hi_v = prev_v, float(v)
                 for _ in range(30):
                     mid = 0.5 * (lo_v + hi_v)
                     if measure(mid)[0] <= 0:
                         hi_v = mid
                     else:
                         lo_v = mid
-                v_hit = hi_v
-                _, pair, pt = measure(v_hit)
-            first_touch = {"value": v_hit, "pair": list(pair), "at_mm": [round(1e3 * float(x), 1) for x in pt[:3]]}
-        prev_v = float(v)
-        if dmin < best[0]:
-            best = (dmin, float(v), (list(pair), [round(1e3 * float(x), 1) for x in pt[:3]]) if pair else None)
+                _, pair, pt = measure(hi_v)
+                return {"value": hi_v, "pair": list(pair), "at_mm": [round(1e3 * float(x), 1) for x in pt[:3]]}
+            prev_v = float(v)
+        return None
+    inside = min(lo, hi) - 1e-12 <= v_now <= max(lo, hi) + 1e-12
+    start = v_now if inside else float(vals[0])
+    up = first_from(start, [v for v in sorted(vals) if v > start])
+    down = first_from(start, [v for v in sorted(vals, reverse=True) if v < start])
+    cands = [c for c in (up, down) if c]
+    first_touch = min(cands, key=lambda c: abs(c["value"] - start)) if cands else None
     set_value(q0 * sign)
     out = {"seat": seat["id"], "from": float(lo), "to": float(hi), "steps": len(vals), "pairs_checked": len(pairs),
-           "moving_parts": sorted(name_of[b] for b in moved if b in name_of),
-           "samples": samples, "first_contact": first_touch}
+           "moving_parts": sorted(name_of[b] for b in moved if b in name_of), "current": float(v_now),
+           "samples": samples, "first_contact": first_touch, "first_contact_up": up, "first_contact_down": down}
     if best[2] is not None and best[0] < distmax:
         out["min"] = {"mm": round(1e3 * best[0], 3), "value": best[1], "pair": best[2][0], "at_mm": best[2][1]}
     else:
         out["min"] = None  # nothing within distmax over the whole range
     unit, k = ("deg", 180 / np.pi) if seat["kind"] in ("hinge", "cylindrical", "ball") and slot is io.rot else ("mm", 1e3)
     if first_touch:
-        out["summary"] = (f"{first_touch['pair'][0]} touches {first_touch['pair'][1]} at {k * first_touch['value']:.2f} {unit} "
-                          f"(swept {k * lo:.1f} to {k * hi:.1f} {unit}); negative clearances after that are overlap")
+        ways = []
+        for name, c in (("up", up), ("down", down)):
+            ways.append(f"going {name}: {c['pair'][0]} touches {c['pair'][1]} at {k * c['value']:.2f} {unit}" if c else
+                        f"going {name}: clear to {k * (max(lo, hi) if name == 'up' else min(lo, hi)):.1f} {unit}")
+        out["summary"] = (f"from {k * start:.2f} {unit} ({'where it is now' if inside else 'the start of the range'}): "
+                          + "; ".join(ways))
     elif out["min"]:
         out["summary"] = (f"clear over {k * lo:.1f} to {k * hi:.1f} {unit}: closest {out['min']['mm']:.2f} mm, "
                           f"{out['min']['pair'][0]} to {out['min']['pair'][1]} at {k * out['min']['value']:.2f} {unit}")

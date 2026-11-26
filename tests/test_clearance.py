@@ -59,3 +59,35 @@ def test_rpc_takes_units_and_names_bad_seats(tmp_path):
     ok, bad = asyncio.run(main())
     assert "touches" in ok["summary"] and ok["seat"] == "arm/block", ok["summary"]  # an old id resolves too
     assert "no seat 'nope~x'" in bad["error"]["message"] and "arm~block" in bad["error"]["message"]
+
+
+def test_a_stop_on_a_third_part_is_reported_with_its_angle():
+    """anvil-ba, trial2: an arm swinging into a post; seat_limits reported only the slide's end stop
+    ("at its end stop for 1.500 s"), not the post. The run's first-touch angle must agree with the
+    clearance sweep's first contact."""
+    import asyncio
+    from anvil_motion.run import Run, RunOptions
+    from anvil_motion.study import compile_study
+    block = box("block", (0.04, 0.02, 0.04), grounded=True, rho=ALU, collide=False)
+    block["faces"] += [bore_y(0.0041, -0.01, 0.01), stop_y(0.01, 1, half=0.02, ref="front"), stop_y(-0.01, -1, half=0.02, ref="back")]
+    arm = box("arm", (0.15, 0.02, 0.01), centre=(0.075, 0.021, 0), rho=ALU)
+    arm["faces"] += [pin_y(0.004, -0.012, 0.011), stop_y(0.01, -1, ref="shoulder"), stop_y(-0.01, 1, ref="collar")]
+    post = box("post", (0.02, 0.1, 0.02), pos=(0.12, 0.0, -0.04), grounded=True, rho=ALU)  # top at z = -30 mm
+    a = load({"instances": [block, arm, post], "surfaces": []})
+    sid = "arm~block"
+    sw = swept_clearance(a.built, a.seat_map[sid], a.seats, math.radians(-60), math.radians(60), steps=121)
+    st = {"id": "fall", "kind": "motion", "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
+          "equations": [{"id": "a", "kind": "algebraic", "expr": f"th = angle({sid})"}], "time": {"end": "0.4 s", "dt": "0.25 ms"}}
+    c = compile_study(st, a.seat_map, a.instance_ids)
+    r = asyncio.run(Run("t", a.built, c, a.seats, [], RunOptions(realtime=False), faces=a.faces).execute())
+    lim = next(k for k in r["checks"] if k["name"] == "seat_limits")
+    touch = [s for s in lim["stops"] if s["by"] == "contact arm / post"]
+    print(f"\n{lim['detail']}\nclearance: {sw['summary']}")
+    assert touch, lim
+    # by hand: the arm's underside (5 mm below its axis) meets the post's FAR top corner (130 mm, -30 mm) first:
+    # atan(30/130) - asin(5/133.4) = 10.85 deg below level. The sweep starts where the arm is (0 deg); scanning
+    # from -60 deg it once reported -26.8 deg, the far side of a post the arm hangs past.
+    hand = -math.degrees(math.atan2(0.03, 0.13) - math.asin(0.005 / math.hypot(0.13, 0.03)))
+    assert abs(math.degrees(sw["first_contact"]["value"]) - hand) < 0.05, (sw["first_contact"], hand)
+    assert abs(touch[0]["value"] - sw["first_contact"]["value"]) < math.radians(0.5), (touch[0], sw["first_contact"])
+    assert 0 < touch[0]["first_t"] < 0.4

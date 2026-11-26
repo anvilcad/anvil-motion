@@ -689,7 +689,13 @@ class Run:
         sustained = 0.0
         from collections import deque
         pen_win: deque = deque(maxlen=max(1, int(round(0.02 / dt))))
-        at_limit_steps: dict[str, int] = {}
+        at_limit_steps: dict[tuple, list] = {}  # (seat, freedom, end) -> [steps, first t, value]
+        # third-part stops (anvil-ba, trial2): a seat's MOVING part touching a part other than its seat
+        # partner, e.g. an arm swinging into a post. (moving, other, seat) -> [first t, seat value then, steps]
+        mover_seats = {s_["moving"]: s_ for s_ in self.seats if s_.get("moving") and not s_.get("held")
+                       and s_["kind"] in ("hinge", "cylindrical", "slider")}
+        inst_of_body = {bid: i for i, bid in b.body_of.items()}
+        touches: dict[tuple, list] = {}
         limited = [j for j in range(m.njnt) if m.jnt_limited[j]]
         seat_of_j = {j: sid for sid, jm in b.joints.items() for j in jm.mj_joints}
         # seat_kept: the seats recognised at the start must still be recognisable from the
@@ -862,7 +868,32 @@ class Run:
                     lo, hi = m.jnt_range[j]
                     if q <= lo + 1e-4 or q >= hi - 1e-4:
                         sid = seat_of_j.get(j)
-                        at_limit_steps[sid] = at_limit_steps.get(sid, 0) + 1
+                        fr = "turn" if int(m.jnt_type[j]) == int(mujoco.mjtJoint.mjJNT_HINGE) else "slide"
+                        sg = joint_sign(b, sid) if sid in b.joints else 1.0
+                        val = float(sg * q)
+                        # the end in the seat's own sign: "max" is the larger seat value
+                        end = "max" if (q >= hi - 1e-4) == (sg > 0) else "min"
+                        rec_ = at_limit_steps.setdefault((sid, fr, end), [0, float(d.time), val])
+                        rec_[0] += 1
+                if mover_seats and d.ncon:
+                    for k in range(d.ncon):
+                        con = d.contact[k]
+                        if con.dist > 0:
+                            continue
+                        i1 = inst_of_body.get(int(m.geom_bodyid[con.geom1]))
+                        i2 = inst_of_body.get(int(m.geom_bodyid[con.geom2]))
+                        for mv, ot in ((i1, i2), (i2, i1)):
+                            st_ = mover_seats.get(mv)
+                            if st_ is None or ot is None or ot in (st_["a"], st_["b"]):
+                                continue
+                            key = (mv, ot, st_["id"])
+                            tr = touches.get(key)
+                            if tr is None:
+                                fn = "pos" if st_["kind"] == "slider" else "angle"
+                                io_ = sio.get(st_["id"])
+                                touches[key] = [float(d.time), io_.value(d, fn) if io_ else None, 1, fn]
+                            else:
+                                tr[2] += 1
                 if kept_every and step % kept_every == 0:
                     _seat_probe(d, b, self.faces, seat_pairs, lost, d.time)
                 rec_tv[nrec] = t
@@ -959,8 +990,7 @@ class Run:
              if kept_every else {"name": "seat_kept", "status": "fail" if (seat_pairs and not self.faces) else "info",
                                  "detail": ("seats exist but the run has no face data to check them: report this"
                                             if seat_pairs and not self.faces else "no moving seats to check")}),
-            {"name": "seat_limits", "status": "info",
-             "detail": "; ".join(f"{sid} at its end stop for {n * dt:.3f} s" for sid, n in at_limit_steps.items()) or "no end stops reached"},
+            _stops_check(at_limit_steps, touches, dt, nrec * dt),
             # pass/fail only for a run meant to play live; a batch run, or one that switched to computing
             # ahead, was never meant to keep up, so a slow one is information, not a failure (F10).
             {"name": "realtime",
@@ -1061,6 +1091,28 @@ class Run:
                 "requirements": reqs, "metrics": mets, "notes": notes, "series": series, "wall_s": wall,
                 "inputs": self.input_log,
                 "_poses": (insts, rec_pose[:npr], rec_pt[:npr])}
+
+
+def _stops_check(at_limit: dict, touches: dict, dt: float, run_s: float) -> dict:
+    """seat_limits, per freedom: which end of which seat, its value, when first reached and for how long;
+    and stops made by contact with a third part (an arm meeting a post), with the seat's angle or position
+    at the first touch. `stops` carries the same as data."""
+    parts, stops = [], []
+    for (sid, fr, end), (n, t1, val) in at_limit.items():
+        unit = "rad" if fr == "turn" else "m"
+        held = n * dt
+        how = "the whole run" if held >= run_s - 2 * dt and t1 <= 2 * dt else f"from t = {t1:.3f} s, {held:.3f} s in all"
+        parts.append(f"{sid} {fr} at its {end} end stop ({val:.4g} {unit}) {how}")
+        stops.append({"seat": sid, "freedom": fr, "end": end, "value": val, "unit": unit, "first_t": t1, "held_s": held,
+                      "by": "seat limit"})
+    for (mv, ot, sid), (t1, val, n, fn) in sorted(touches.items(), key=lambda kv: kv[1][0]):
+        unit = "rad" if fn == "angle" else "m"
+        at = f", with {sid} at {val:.4g} {unit}" if val is not None else ""
+        parts.append(f"{mv} meets {ot} (a stop outside the seat) at t = {t1:.3f} s{at}; in contact {n * dt:.3f} s")
+        stops.append({"seat": sid, "freedom": "turn" if fn == "angle" else "slide", "value": val, "unit": unit,
+                      "first_t": t1, "held_s": n * dt, "by": f"contact {mv} / {ot}"})
+    return {"name": "seat_limits", "status": "info", "detail": "; ".join(parts) or "no end stops reached",
+            "stops": stops}
 
 
 def _free_parts_check(b: Built, seats: list[dict], rec_pose, insts: list[str], declared: list[str] | None = None) -> dict:
