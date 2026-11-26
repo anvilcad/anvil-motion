@@ -555,7 +555,24 @@ class Run:
 
         # Default friction (Bogdan: "friction applies like normal"): Coulomb at every seat a
         # study does not brake itself, mu from the seat's surface conditions.
-        own = {(a.on, (a.to or {}).get("dof")) for a in (c.applies if c else []) if a.kind == "friction"}
+        own = {(a.on, (a.to or {}).get("dof")) for a in (c.applies if c else []) if a.kind in ("friction", "prescribe")}
+        # Prescribed freedoms: switch on the joint's drive constraint (model.py adds one, off, per freedom)
+        drives = {}  # apply index -> (eq id, qpos adr, sign, slot)
+        for ai, a in enumerate(c.applies if c else []):
+            if a.kind != "prescribe":
+                continue
+            io_ = sio[a.on]
+            if io_.loop:
+                raise RunError(f"{a.label}: seat {a.on} closes a loop; a prescribed motion needs a tree joint", "validation")
+            slot = io_.rot if a.to["dof"] == "rot" else io_.trans
+            if slot is None:
+                raise RunError(f"{a.label}: seat {a.on} has no {a.to['dof']} freedom", "validation")
+            jid = next(j for j in range(m.njnt) if int(m.jnt_qposadr[j]) == slot[0])
+            eid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_EQUALITY, f"{mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, jid)}__drive")
+            if eid < 0:
+                raise RunError(f"{a.label}: seat {a.on} has no drive constraint in this model", "internal")
+            d.eq_active[eid] = 1
+            drives[ai] = (eid, slot[2])
         default_fr = []
         for s in self.seats:
             if s.get("held"):
@@ -644,6 +661,8 @@ class Run:
                     u[k] = r.state()[inp.fn] if r else 0.0
                 elif inp.kind == "control":
                     u[k] = ctrl[inp.args[0]]
+                elif inp.kind == "table":
+                    u[k] = _table_at(c.tables[inp.args[0]], d.time)
 
         # Reactors start from their volume expression at t = 0.
         if c:
@@ -663,7 +682,8 @@ class Run:
         # took the whole service): preallocated arrays, values at every step (checks and requirements
         # must see every peak), poses for playback thinned to STORE_MAX samples.
         nvals = (len(c.alg_names) + len(c.y_names) + len(c.inputs) +
-                 sum(1 for a in c.applies if a.kind in ("torque", "force", "force_between"))) if c else 0
+                 sum(1 for a in c.applies if a.kind in ("torque", "force", "force_between")) +
+                 2 * sum(1 for a in c.applies if a.kind == "prescribe")) if c else 0
         need = len(dts) * (nvals + 1) * 8
         if need > VALUES_BUDGET:
             raise RunError(f"this run would hold {need / 2 ** 20:.0f} MB of series ({len(dts)} steps x {nvals} values), over "
@@ -792,8 +812,17 @@ class Run:
                                 notes.append(f"{a.label}: seat {a.on} closes a loop; friction is not applied there yet")
                         elif a.kind == "input":
                             pin_inputs.append({**a.to, "value": v})
-                    vals = list(outs[:na]) + list(y) + list(u) + [float(outs[na + ny + a.out]) for a in c.applies
-                                                                   if a.kind in ("torque", "force", "force_between")]
+                    for ai, (eid, sg) in drives.items():
+                        m.eq_data[eid, 0] = float(outs[na + ny + c.applies[ai].out]) * sg  # seat value = sg * qpos
+                    vals = list(outs[:na]) + list(y) + list(u)
+                    drive_slots = []
+                    for ai, a in enumerate(c.applies):
+                        if a.kind in ("torque", "force", "force_between"):
+                            vals.append(float(outs[na + ny + a.out]))
+                        elif a.kind == "prescribe":
+                            vals.append(float(outs[na + ny + a.out]))
+                            drive_slots.append((len(vals), ai))
+                            vals.append(0.0)  # the drive, filled in after the step
                 for sx, dof, k in default_fr:
                     sx.friction(k * sx.reaction(d), dof)
                 # energy bookkeeping uses the velocities at the start of the step
@@ -804,6 +833,13 @@ class Run:
                 v_old = d.qvel.copy()
                 mujoco.mj_step(m, d)
                 v_mid = 0.5 * (v_old + d.qvel)  # trapezoid over the step
+                if drives:
+                    ne = d.nefc
+                    for pos_, ai in drive_slots:
+                        eid, sg = drives[ai]
+                        rows = np.nonzero((d.efc_type[:ne] == _EQ) & (d.efc_id[:ne] == eid))[0]
+                        # the joint constraint's force along its own freedom, in the seat's sign
+                        vals[pos_] = float(sg * d.efc_force[rows].sum()) if len(rows) else 0.0
                 if step % 10 == 0:  # the energy exchanged sets the check's scale
                     mujoco.mj_energyPos(m, d)
                     mujoco.mj_energyVel(m, d)
@@ -1091,6 +1127,15 @@ class Run:
                 "requirements": reqs, "metrics": mets, "notes": notes, "series": series, "wall_s": wall,
                 "inputs": self.input_log,
                 "_poses": (insts, rec_pose[:npr], rec_pt[:npr])}
+
+
+def _table_at(tb: dict, t: float) -> float:
+    """A study table at time t: linear between points or held (step); the end values beyond the ends."""
+    ts, vs = tb["t"], tb["v"]
+    if tb["interp"] == "step":
+        k = int(np.searchsorted(ts, t, side="right")) - 1
+        return float(vs[max(0, min(k, len(vs) - 1))])
+    return float(np.interp(t, ts, vs))
 
 
 def _stops_check(at_limit: dict, touches: dict, dt: float, run_s: float) -> dict:

@@ -239,6 +239,13 @@ def build(asm: dict, options: dict | None = None) -> Built:
                 mj.damping = np.array([float(j.get("damping", 0.0)), 0.0, 0.0])
                 mj.frictionloss = float(j.get("frictionloss", 0.0))
                 pending_mj.append((j["id"], k, mj.name))
+                if kind in ("hinge", "slide"):
+                    # A switched-off joint constraint per freedom: a study's {"prescribe": expr, "on": seat}
+                    # switches it on and moves its target every step; its force is the drive it took.
+                    # (MuJoCo: joint1 - qpos0 = data[0] with no joint2; qpos0 is the assembled pose.)
+                    de = spec.add_equality(name=f"{mj.name}__drive", type=mujoco.mjtEq.mjEQ_JOINT,
+                                           objtype=mujoco.mjtObj.mjOBJ_JOINT, name1=mj.name)
+                    de.active = False
             if j["a"] != u:
                 jm.flipped = True  # type: ignore[attr-defined]
             q.append(v)

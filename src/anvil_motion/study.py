@@ -35,6 +35,7 @@ _POINT = r"([A-Za-z_][\w\-]*)(?:@\[\s*([^\]]*)\])?"
 _POINT_RE = re.compile(r"\b(pos_x|pos_y|pos_z|vel_x|vel_y|vel_z)\(\s*" + _POINT + r"\s*\)")
 _PAIR_RE = re.compile(r"\b(length|rate)\(\s*" + _POINT + r"\s*,\s*" + _POINT + r"\s*\)")
 _CONTROL_RE = re.compile(r"\bcontrol\(\s*\"([A-Za-z_]\w*)\"\s*\)")
+_TABLE_RE = re.compile(r"\btable\(\s*\"([A-Za-z_]\w*)\"\s*\)")
 _PIN_RE = re.compile(r"\bpin\(\s*\"([A-Za-z0-9_]+)\"\s*\)\.(pulse|duty|level)\b")
 
 
@@ -59,12 +60,13 @@ class Provider(system.Provider):
     prefix = PREFIX
 
     def __init__(self, seats: dict[str, dict], instances: set[str], reactors: set[str],
-                 controls: dict[str, dict] | None = None):
+                 controls: dict[str, dict] | None = None, tables: dict[str, dict] | None = None):
         super().__init__()
         self.seats = seats
         self.instances = instances
         self.reactors = reactors
         self.controls = controls or {}
+        self.tables = tables or {}
 
     def _slot(self, kind, fn, args, unit, label) -> str:
         return self.slot(kind, fn, args, unit, label)
@@ -111,7 +113,16 @@ class Provider(system.Provider):
                                    f"declared: {', '.join(sorted(self.controls)) or 'none'}", where=where)
             return self._slot("control", "value", (name,), c.get("unit", ""), m.group(0))
 
+        def table(m):
+            name = m.group(1)
+            tb = self.tables.get(name)
+            if tb is None:
+                raise E.StudyError(f"table({name!r}) is not declared in the study's \"tables\"; "
+                                   f"declared: {', '.join(sorted(self.tables)) or 'none'}", where=where)
+            return self._slot("table", "value", (name,), tb["unit"], m.group(0))
+
         t = _CONTROL_RE.sub(control, text)
+        t = _TABLE_RE.sub(table, t)
         t = _SEAT_RE.sub(seat, t)
         t = _PAIR_RE.sub(pair, t)
         t = _POINT_RE.sub(point, t)
@@ -127,12 +138,12 @@ class Provider(system.Provider):
 
 # ---------------------------------------------------------------- compile
 
-APPLY_KINDS = ("torque", "force", "friction", "input")
+APPLY_KINDS = ("torque", "force", "friction", "input", "prescribe")
 
 
 @dataclass
 class ApplyEntry:
-    kind: str  # torque | force | force_between | friction | input
+    kind: str  # torque | force | force_between | friction | input | prescribe
     out: int  # index into the outputs
     on: str | None = None  # seat id
     between: tuple | None = None  # ((inst, pt), (inst, pt))
@@ -164,13 +175,19 @@ class Compiled:
     controls: dict = field(default_factory=dict)  # name -> declaration + default_si, range_si
     grid: list = field(default_factory=list)  # [(t_end_i, dt_i)], one per time segment
     time_notes: list = field(default_factory=list)  # defaults motion chose for the time block
+    tables: dict = field(default_factory=dict)  # name -> {unit, t (s), v (SI), interp}
 
     def series(self) -> list[dict]:
         out = [{"name": n, "unit": u} for n, u in zip(self.alg_names, self.alg_units)]
         out += [{"name": n, "unit": u} for n, u in zip(self.y_names, self.y_units)]
         out += [{"name": i.label, "unit": _pretty(i.unit)} for i in self.inputs]
-        out += [{"name": a.label, "unit": {"torque": "N*m", "force": "N", "force_between": "N"}.get(a.kind, "")}
-                for a in self.applies if a.kind in ("torque", "force", "force_between")]
+        for a in self.applies:
+            if a.kind in ("torque", "force", "force_between"):
+                out.append({"name": a.label, "unit": {"torque": "N*m", "force": "N", "force_between": "N"}[a.kind]})
+            elif a.kind == "prescribe":
+                rot = a.to["dof"] == "rot"
+                out.append({"name": a.label, "unit": "rad" if rot else "m"})
+                out.append({"name": a.to["name"], "unit": "N*m" if rot else "N"})
         return out
 
 
@@ -213,7 +230,28 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
                               "range_si": [to_si(lo) if lo is not None else None, to_si(hi) if hi is not None else None]}
         except Exception as e:
             raise E.StudyError(f"{w}: {e}", where=w) from None
-    prov = Provider(seats, instances, {r["id"] for r in reactors}, controls)
+    tables = {}
+    for k, tdecl in enumerate(study.get("tables") or []):
+        w = f"tables[{k}]"
+        name = tdecl.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_]\w*", name):
+            raise E.StudyError(f"{w}: a table needs a name (an identifier)", where=w)
+        unit = str(tdecl.get("unit", "1"))
+        ts, vs = tdecl.get("t"), tdecl.get("v")
+        if not isinstance(ts, list) or not isinstance(vs, list) or len(ts) != len(vs) or len(ts) < 1:
+            raise E.StudyError(f"{w}: t and v are lists of the same length (t in seconds)", where=w)
+        try:
+            t_si = [float(U.quantity(str(x)).to("s").magnitude) if isinstance(x, str) else float(x) for x in ts]
+            v_si = [float(U.quantity(f"{x} {unit}").to_base_units().magnitude) for x in vs]
+        except Exception as e:
+            raise E.StudyError(f"{w}: {e}", where=w) from e
+        if any(b <= a for a, b in zip(t_si, t_si[1:])):
+            raise E.StudyError(f"{w}: t must increase", where=w)
+        mode = tdecl.get("interp", "linear")
+        if mode not in ("linear", "step"):
+            raise E.StudyError(f"{w}: interp is linear or step, not {mode!r}", where=w)
+        tables[name] = {"unit": unit, "t": t_si, "v": v_si, "interp": mode}
+    prov = Provider(seats, instances, {r["id"] for r in reactors}, controls, tables)
 
     # Every apply value and reactor expression goes to the System as an "extra": one fused function.
     extras: list[tuple[str, str]] = []
@@ -279,6 +317,25 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
                 if sk == "cylindrical" and d == U.dim("N*m"):
                     kind_dim = "N*m"  # rotation; newtons go to the slide
                 entry.to = {"dof": "rot" if kind_dim == "N*m" else "trans"}
+            elif kind == "prescribe":
+                # a seat's freedom follows the expression; the drive it took is recorded as its own series
+                if sk in ("ball", "fixed"):
+                    raise E.StudyError(f"{w}: a {sk} seat has no single freedom to prescribe", where=w)
+                if d == U.dim("m"):
+                    dof = "trans"
+                elif d == U.dim("rad"):
+                    dof = "rot"
+                else:
+                    raise E.StudyError(f"{w}: prescribe an angle (rad, deg) or a position (m); got "
+                                       f"[{E.fmt_dim(d)}]", where=w)
+                if (dof == "rot" and sk == "slider") or (dof == "trans" and sk == "hinge"):
+                    raise E.StudyError(f"{w}: a {sk} seat {'slides' if sk == 'slider' else 'turns'}; this expression is "
+                                       f"{'an angle' if dof == 'rot' else 'a length'}", where=w)
+                name = a.get("name") or f"drive_{k}"
+                if not re.fullmatch(r"[A-Za-z_]\w*", name):
+                    raise E.StudyError(f"{w}: name {name!r} must be an identifier (it names the drive series)", where=w)
+                entry.to = {"dof": dof, "name": name}
+                kind_dim = None
             elif kind == "torque":
                 if sk not in ("hinge", "cylindrical"):
                     raise E.StudyError(f"{w}: a torque needs a hinge or cylindrical seat; {sid} is {sk}", where=w)
@@ -288,7 +345,7 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
                     raise E.StudyError(f"{w}: a force on a seat needs a slider or cylindrical seat; {sid} is {sk}. "
                                        "For a force between two points use 'between'", where=w)
                 kind_dim = "N"
-            if d != U.dim(kind_dim):
+            if kind_dim is not None and d != U.dim(kind_dim):
                 raise E.StudyError(f"{w}: a {kind} on a {sk} seat is [{E.fmt_dim(U.dim(kind_dim))}], "
                                    f"got [{E.fmt_dim(d)}]", where=w)
         applies.append(entry)
@@ -318,7 +375,8 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
         for old, new, flip in changes]
     return Compiled(sysm.y_names, sysm.y0, sysm.y_units, sysm.alg_names, sysm.alg_units, list(sysm.inputs), sysm.fn,
                     applies, reactors, reqs, list(study.get("checks") or ["units", "energy_balance"]), t_end, dt,
-                    study.get("couple"), sysm.values, warns, mets, sysm.symtab, _free(study, instances), controls, grid, time_notes)
+                    study.get("couple"), sysm.values, warns, mets, sysm.symtab, _free(study, instances), controls, grid, time_notes,
+                    tables)
 
 
 def migrate_study(study: dict, seats: dict[str, dict]) -> tuple[dict, list[tuple[str, str, bool]]]:
