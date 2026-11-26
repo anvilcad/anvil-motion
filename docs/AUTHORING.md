@@ -205,6 +205,20 @@ servo demo does), or attach a second part.
   hardware. Text sent at t = 0.001 s vanished; at 0.111 s it came back
   upper-cased from an echo sketch.
 
+## Videos of a run
+
+Every recorded run keeps its parts' shapes (shapes.bin), so it can be rendered later without the project:
+
+- CLI: `anvil-motion render RUN_DIR --mp4 swing.mp4 [--out frames/] [--fps 30] [--size 1280x720]
+  [--speed 0.1] [--camera iso|front|side|top|"az=135,el=-25,dist=0.4"] [--gl auto|gpu|cpu]`
+- RPC: `run.render {run_id, mp4?, frames_dir?, fps?, size?, camera?, speed?, gl?}`, with
+  motion.progress {op: "render"}; the video goes to the run's directory as video.mp4 by default.
+
+`--speed 0.1` is ten times slower than real time (a 20 ms impact is a blink at true speed). The
+camera frames the space the motion sweeps. On the GPU a 720p frame takes a few ms. While a game is
+running it renders in software (llvmpipe), measured at 42 ms per 720p frame. Runs recorded before
+2026-11-26 carry no shapes; run the study again.
+
 ## Checks and what to say about them
 
 | Check | Meaning |

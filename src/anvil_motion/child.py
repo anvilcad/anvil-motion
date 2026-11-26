@@ -119,6 +119,8 @@ async def _run_job(conn, job: dict) -> None:
     if job.get("runs_dir") and "_poses" in res:
         try:
             write_run(Path(job["runs_dir"]) / job["run_id"], res)
+            from .records import write_shapes
+            write_shapes(Path(job["runs_dir"]) / job["run_id"], job["spec"].get("instances", []))
             res["recorded"] = True
         except OSError as e:
             res.setdefault("notes", []).append(f"could not record the run: {e}")

@@ -90,7 +90,21 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--older-than", help="delete runs older than this, e.g. 7d, 12h, 30m")
     rp.add_argument("--dry-run", action="store_true", help="only show what would be deleted")
     rp.add_argument("--yes", action="store_true", help="do not ask (needed without a terminal)")
+    rd = sub.add_parser("render", help="a recorded run as a video (mp4) and/or PNG frames")
+    rd.add_argument("run", help="the run's directory (<project dir>/.anvil-motion/<project>/runs/<run_id>)")
+    rd.add_argument("--mp4", help="write this video file")
+    rd.add_argument("--out", help="write PNG frames into this directory")
+    rd.add_argument("--fps", type=float, default=30.0)
+    rd.add_argument("--size", default="1280x720")
+    rd.add_argument("--camera", help='iso (default) | front | side | top | "az=135,el=-25,dist=0.4" (deg, deg, m)')
+    rd.add_argument("--speed", type=float, default=1.0, help="0.1 = ten times slower than real time")
+    rd.add_argument("--gl", choices=("auto", "gpu", "cpu"), default="auto",
+                    help="auto: the GPU unless a game is running (then software rendering)")
+    rd.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "render":
+        from .render import main_cli
+        return main_cli(a)
     if a.cmd == "runs":
         return _runs(a)
     if a.cmd == "serve":

@@ -14,6 +14,7 @@ import asyncio
 import contextvars
 import json
 import os
+import re
 import time
 import traceback
 import uuid
@@ -81,6 +82,7 @@ class Service:
             "place.preview": self.place_preview,
             "seat.suggest": self.seat_suggest,
             "seat.clearance": self.seat_clearance,
+            "run.render": self.run_render,
             "drag": self.drag,
             "motion.study_validate": self.study_validate,
             "run.start": self.run_start,
@@ -344,6 +346,66 @@ class Service:
                        seats=[s.to_dict() for s in mine])
         out["ms"] = 1e3 * (time.perf_counter() - t0)
         return out
+
+    async def run_render(self, run_id: str, mp4: str | None = None, frames_dir: str | None = None, fps: float = 30.0,
+                         size: str = "1280x720", camera: str | None = None, speed: float = 1.0, gl: str = "auto") -> dict:
+        """A recorded run as a video (trial2: videos were their top deliverable). Renders in its own process
+        (memory capped at ANVIL_MOTION_RENDER_MB, default 1024) with motion.progress {op: "render"}. The mp4
+        goes to <run dir>/video.mp4 unless `mp4` names a path."""
+        import sys as _sys
+        from .child import rss_mb
+        d = None
+        e = self.runs.get(run_id)
+        for base in ([e.get("runs_dir")] if e else []) + [self.s.runs_dir]:
+            if base and (Path(base) / run_id / "poses.bin").exists():
+                d = Path(base) / run_id
+                break
+        if d is None:
+            raise RpcError("validation", f"no recorded run {run_id!r} in this session (still computing, or not recorded)")
+        out = Path(mp4) if mp4 else (d / "video.mp4" if not frames_dir else None)
+        args = [_sys.executable, "-m", "anvil_motion.cli", "render", str(d), "--fps", str(fps), "--size", size,
+                "--speed", str(speed), "--gl", gl, "--json"]
+        args += (["--mp4", str(out)] if out else []) + (["--out", frames_dir] if frames_dir else []) + \
+                (["--camera", camera] if camera else [])
+        budget = float(os.environ.get("ANVIL_MOTION_RENDER_MB", "1024"))
+        sess = self.s
+        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        await self.send(sess, "motion.progress", {"op": "render", "phase": "start", "run_id": run_id})
+        killed = False
+
+        async def watch():
+            nonlocal killed
+            while proc.returncode is None:
+                await asyncio.sleep(0.5)
+                mb = rss_mb(proc.pid)
+                if mb is not None and mb > budget:
+                    killed = True
+                    proc.kill()
+                    return
+
+        async def relay():
+            buf = b""
+            while True:
+                chunk = await proc.stderr.read(256)
+                if not chunk:
+                    return buf.decode(errors="replace")
+                buf = (buf + chunk)[-4096:]
+                m = re.findall(rb"frame (\d+)/(\d+)", chunk)
+                if m:
+                    i, n = (int(x) for x in m[-1])
+                    await self.send(sess, "motion.progress", {"op": "render", "phase": "progress", "run_id": run_id,
+                                                              "frame": i, "of": n})
+        w = asyncio.create_task(watch())
+        err, (stdout, _) = await asyncio.gather(relay(), asyncio.gather(proc.stdout.read(), proc.wait()))
+        w.cancel()
+        await self.send(sess, "motion.progress", {"op": "render", "phase": "done", "run_id": run_id})
+        if killed:
+            raise RpcError("runtime", f"rendering run {run_id} exceeded its memory budget ({budget / 1024:.1f} GB) and "
+                                      "was stopped; try a smaller --size")
+        if proc.returncode != 0:
+            msg = [ln for ln in err.replace("\r", "\n").splitlines() if ln.startswith("render:")]
+            raise RpcError("runtime", (msg[-1] if msg else err.strip()[-500:]) or f"render exited {proc.returncode}")
+        return json.loads(stdout.decode().strip().splitlines()[-1])
 
     async def seat_clearance(self, seat: str, to: Any = None, steps: int = 121, revision: int | None = None,
                              **kw) -> dict:

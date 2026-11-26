@@ -101,6 +101,56 @@ def read_poses(dirpath: Path):
     return insts, data[:, 1:], data[:, 0]
 
 
+def write_shapes(dirpath: Path, instances: list[dict]) -> None:
+    """shapes.bin: each part's mesh in its own frame, as the run saw it, so a render needs nothing else:
+    [u32 header length][JSON header {format, instances: [{id, nv, nt, color?}]}][float32 xyz][int32 tri]."""
+    from .overlap import _world  # mesh triangles from a tessellation, or the hull of a point cloud
+    from .spatial import Pose
+    rows, verts, tris = [], [], []
+    for inst in instances:
+        m = _world(inst, Pose())  # identity pose: the part's own frame
+        if m is None:
+            continue
+        V, T = m
+        rows.append({"id": inst["id"], "nv": int(len(V)), "nt": int(len(T)),
+                     **({"color": list(inst["color"])[:3]} if isinstance(inst.get("color"), (list, tuple)) else {})})
+        verts.append(np.asarray(V, "<f4"))
+        tris.append(np.asarray(T, "<i4"))
+    if not rows:
+        return
+    hdr = json.dumps({"format": FORMAT, "instances": rows, "layout": "all vertices (float32 xyz), then all "
+                      "triangles (int32, indices into that part's vertices)"}).encode()
+    tmp = dirpath / "shapes.tmp"
+    with open(tmp, "wb") as f:
+        f.write(len(hdr).to_bytes(4, "little"))
+        f.write(hdr)
+        f.write(np.concatenate(verts).tobytes())
+        f.write(np.concatenate(tris).tobytes())
+    tmp.replace(dirpath / "shapes.bin")
+
+
+def read_shapes(dirpath: Path) -> list[dict]:
+    f = dirpath / "shapes.bin"
+    if not f.exists():
+        raise FileNotFoundError(f"{dirpath} has no shapes.bin (runs recorded before anvil-motion 2026-11-26 carry "
+                                "no shapes; run the study again to render it)")
+    raw = f.read_bytes()
+    n = int.from_bytes(raw[:4], "little")
+    hdr = json.loads(raw[4:4 + n])
+    if int(hdr.get("format", 1)) > FORMAT:
+        raise RecordFormatError(f"{f} is recording format {hdr['format']}; update anvil-motion")
+    rows = hdr["instances"]
+    nv = sum(r["nv"] for r in rows)
+    V = np.frombuffer(raw, "<f4", count=3 * nv, offset=4 + n).reshape(-1, 3)
+    Tall = np.frombuffer(raw, "<i4", offset=4 + n + 12 * nv).reshape(-1, 3)
+    out, iv, it = [], 0, 0
+    for r in rows:
+        out.append({**r, "vertices": V[iv:iv + r["nv"]].astype(float), "triangles": Tall[it:it + r["nt"]]})
+        iv += r["nv"]
+        it += r["nt"]
+    return out
+
+
 def dir_bytes(d: Path) -> int:
     try:
         return sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
