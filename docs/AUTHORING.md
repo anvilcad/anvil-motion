@@ -214,14 +214,20 @@ and `anvil-motion run` prints its final and peak values. A prescribed freedom ge
 friction: the drive covers everything.
 
 **Tables:** `"tables": [{"name": "path", "unit": "deg", "t": [0, 0.5, 0.7], "v": [0, 0, 30],
-"interp": "linear" | "step"}]`, read in any expression as `table("path")` at the step's time and
-held beyond the ends. There is no step() function: a table with "interp": "step" is one.
+"interp": "minjerk"}]`, read in any expression as `table("path")` at the step's time and held beyond
+the ends. interp: "linear" (default), "step", "minjerk" (each segment a minimum-jerk curve: rest and
+zero acceleration at every keyframe; the choice for choreography), "pchip" (smooth, no overshoot),
+"cubic" (clamped spline). **For a prescribed path, don't use linear:** its velocity jumps at every
+keyframe, a drive meets an impulse there, and its peak is the table's, not the mechanism's (a linear
+40-degree move showed 2.17 N*m against a true 0.06). The run warns, and each drive in the result
+(`drives`) gives its peak overall and away from the jumps. On a smooth path a prescribed drive is the
+inverse dynamics of the motion (tested: within 0.5 % of m g x cos(th) - I th'' for an arm).
 
 **Context bodies** (scenery: a wearer's leg, a table): `"context": [{"id", "box" | "stl" (+"unit",
 default mm, as the engine exports) | "mesh", "pose", "keyframes"?: [{t, pos?, quat?}],
 "collide"?: false, "color"?}]`. They are never simulated, and they collide only when `collide` is
-true; a contact with one shows in seat_limits as a stop. They are recorded and rendered,
-translucent unless they have a colour.
+true; a contact with one shows in seat_limits as a stop. They are recorded and rendered: a
+"color" [r, g, b] is opaque, [r, g, b, a] sets the alpha, and uncoloured scenery is translucent grey.
 
 ## Videos of a run
 
@@ -229,7 +235,9 @@ Every recorded run keeps its parts' shapes (shapes.bin), so it can be rendered l
 
 - CLI: `anvil-motion render RUN_DIR --mp4 swing.mp4 [--out frames/] [--fps 30] [--size 1280x720]
   [--speed 0.1] [--camera iso|front|side|top|"az=135,el=-25,dist=0.4"] [--gl auto|gpu|cpu]
-  [--floor auto|none|HEIGHT_M]` (auto: the lowest point any part reaches, over every frame)
+  [--floor auto|none|HEIGHT_M] [--title TEXT] [--time] [--show SERIES,...]`
+  (auto floor: the lowest point any part reaches, over every frame; --show prints the named series'
+  values on each frame, with units)
 - RPC: `run.render {run_id, mp4?, frames_dir?, fps?, size?, camera?, speed?, gl?}`, with
   motion.progress {op: "render"}; the video goes to the run's directory as video.mp4 by default.
 

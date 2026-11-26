@@ -138,6 +138,26 @@ class Provider(system.Provider):
 
 # ---------------------------------------------------------------- compile
 
+TABLE_INTERP = ("linear", "step", "minjerk", "pchip", "cubic")
+
+
+def _table_jumps(t: list, v: list, mode: str) -> dict:
+    """Where a table's path is not smooth enough to prescribe a motion: a linear table's velocity jumps
+    at its keyframes (and at its start, if it starts moving at once), a step table's position jumps.
+    A prescribed drive meets an impulse there, so its peak at those times is the table's, not the
+    mechanism's (trial2: +-20 N*m spikes on a 4.3 N*m stow)."""
+    if len(t) < 2 or mode in ("minjerk", "pchip", "cubic"):
+        return {}
+    if mode == "step":
+        return {"kind": "position", "at": [t[i] for i in range(1, len(t)) if v[i] != v[i - 1]]}
+    slopes = [(v[i + 1] - v[i]) / (t[i + 1] - t[i]) for i in range(len(t) - 1)]
+    tol = 1e-9 * max(1e-12, max(abs(x) for x in slopes))
+    at = ([t[0]] if abs(slopes[0]) > tol else []) + \
+         [t[i] for i in range(1, len(t) - 1) if abs(slopes[i] - slopes[i - 1]) > tol] + \
+         ([t[-1]] if abs(slopes[-1]) > tol else [])
+    return {"kind": "velocity", "at": at} if at else {}
+
+
 APPLY_KINDS = ("torque", "force", "friction", "input", "prescribe")
 
 
@@ -248,9 +268,9 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
         if any(b <= a for a, b in zip(t_si, t_si[1:])):
             raise E.StudyError(f"{w}: t must increase", where=w)
         mode = tdecl.get("interp", "linear")
-        if mode not in ("linear", "step"):
-            raise E.StudyError(f"{w}: interp is linear or step, not {mode!r}", where=w)
-        tables[name] = {"unit": unit, "t": t_si, "v": v_si, "interp": mode}
+        if mode not in TABLE_INTERP:
+            raise E.StudyError(f"{w}: interp is one of {', '.join(TABLE_INTERP)}, not {mode!r}", where=w)
+        tables[name] = {"unit": unit, "t": t_si, "v": v_si, "interp": mode, "jumps": _table_jumps(t_si, v_si, mode)}
     prov = Provider(seats, instances, {r["id"] for r in reactors}, controls, tables)
 
     # Every apply value and reactor expression goes to the System as an "extra": one fused function.
@@ -368,6 +388,18 @@ def compile_study(study: dict, seats: dict[str, dict], instances: set[str],
         reqs.append({"name": r.get("name", f"requirement {k}"), "expr": prov.rewrite(r["expr"], f"requirement {k}"),
                      "text": r["expr"]})
     # the System's fn returns extras after the algebraic values and derivatives, as motion's always did
+    for a in applies:
+        if a.kind != "prescribe":
+            continue
+        for tname in _TABLE_RE.findall(a.label):
+            j = tables.get(tname, {}).get("jumps")
+            if j and j.get("at"):
+                a.to["jumps"] = sorted(set(a.to.get("jumps", []) + list(j["at"])))
+                sysm.warnings.append(
+                    f"{a.label}: table {tname!r} has {j['kind']} jumps at t = {', '.join(f'{x:g}' for x in j['at'])} s "
+                    f"({tables[tname]['interp']} interpolation); the drive {a.to['name']!r} meets an impulse there and "
+                    "its peak at those times is the table's, not the mechanism's. For a smooth path use "
+                    "\"interp\": \"minjerk\" (rest at every keyframe) or \"pchip\"")
     _, changes = migrate_study(study, seats)
     warns = list(sysm.warnings) + [
         f"seat {old!r} is the old id form (moving/other, which changes when the grounding does); its stable id is "

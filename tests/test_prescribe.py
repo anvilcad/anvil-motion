@@ -67,3 +67,63 @@ def test_prescribe_refuses_the_wrong_quantity():
           "apply": [{"prescribe": "L", "on": "arm~block"}]}
     with pytest.raises(StudyError, match="hinge seat turns"):
         compile_study(st, a.seat_map, a.instance_ids)
+
+
+def test_prescribed_motion_is_exact_inverse_dynamics():
+    """A prescribed path must be followed exactly and its drive must be what the motion needs:
+    m g x cos(th) - I th'' for an arm on a hinge. Before the fix the joint lagged a moving target (MuJoCo's
+    equality damps absolute velocity) and the drive was that lag's spring force: 0.0027 vs 0.0074 N*m."""
+    a, arm = arm_assembly()
+    st = {"id": "mj", "kind": "motion", "time": {"end": "1.0 s", "dt": "1 ms"},
+          "tables": [{"name": "p", "unit": "deg", "t": [0, 0.4, 0.6, 1.0], "v": [0, 0, 40, 40], "interp": "minjerk"}],
+          "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
+          "equations": [{"id": "a", "kind": "algebraic", "expr": "th = -angle(arm~block)"}],
+          "apply": [{"prescribe": "-table(\"p\")", "on": "arm~block", "name": "tau"}]}
+    r = run(a, st)
+    assert r["status"] == "ok" and not [n for n in r["notes"] if "jump" in n]  # minjerk: no jumps
+    import numpy as np
+    t = np.array(r["series"]["th"]["t"])
+    th = np.array(r["series"]["th"]["v"])
+    tau = np.array(r["series"]["tau"]["v"])
+    A, t0, T = math.radians(40), 0.4, 0.2
+    s = np.clip((t - t0) / T, 0, 1)
+    th_ref = A * (10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5)
+    acc = A / T ** 2 * (60 * s - 180 * s ** 2 + 120 * s ** 3)
+    m_arm, x = arm["mass"], arm["com"][0]
+    I_pivot = arm["inertia"][1][1] + m_arm * x ** 2  # the arm's com is on the pivot line in z
+    expect = np.abs(m_arm * G * x * np.cos(th_ref) - I_pivot * acc)
+    err = np.max(np.abs(np.abs(tau) - expect)) / expect.max()
+    print(f"\ninverse dynamics: max |th - path| {math.degrees(np.max(np.abs(np.abs(th) - th_ref))):.5f} deg; "
+          f"max drive error {100 * err:.2f} % of peak; peak {np.abs(tau).max():.5f} vs {expect.max():.5f} N*m")
+    assert np.max(np.abs(np.abs(th) - th_ref)) < math.radians(0.01)
+    assert err < 0.01
+
+
+def test_a_linear_table_names_its_velocity_jumps_and_the_true_peak():
+    a, _ = arm_assembly()
+    st = {"id": "lin", "kind": "motion", "time": {"end": "1.0 s", "dt": "1 ms"},
+          "tables": [{"name": "p", "unit": "deg", "t": [0, 0.4, 0.6, 1.0], "v": [0, 0, 40, 40]}],
+          "apply": [{"prescribe": "-table(\"p\")", "on": "arm~block", "name": "tau"}]}
+    c = compile_study(st, a.seat_map, a.instance_ids)
+    assert any("velocity jumps at t = 0.4, 0.6 s" in w and "minjerk" in w for w in c.warnings), c.warnings
+    r = run(a, st)
+    dr = r["drives"][0]
+    print(f"\nlinear table: peak {dr['peak']:+.4f} N*m at {dr['peak_t']:.3f} s; away from jumps {dr['peak_away_from_jumps']:+.4f}")
+    assert dr["jumps"] == [0.4, 0.6] and abs(dr["peak"]) > 3 * abs(dr["peak_away_from_jumps"])
+
+
+def test_table_modes():
+    import numpy as np
+    from anvil_motion.run import _table_at
+    tb = lambda mode: {"t": [0.0, 1.0, 2.0], "v": [0.0, 1.0, 1.0], "interp": mode}
+    mj = tb("minjerk")
+    h = 1e-6
+    for knot in (0.0, 1.0, 2.0):  # rest at every keyframe
+        assert abs((_table_at(mj, knot + h) - _table_at(mj, knot - h)) / (2 * h)) < 1e-4
+    assert abs(_table_at(mj, 0.5) - 0.5) < 1e-12
+    pc = tb("pchip")
+    xs = np.linspace(0, 2, 201)
+    assert max(_table_at(pc, x) for x in xs) <= 1.0 + 1e-12  # no overshoot past the plateau
+    cu = tb("cubic")
+    assert abs((_table_at(cu, h) - _table_at(cu, 0)) / h) < 1e-3  # clamped: starts at rest
+    assert _table_at(tb("step"), 0.99) == 0.0 and _table_at(tb("step"), 1.0) == 1.0

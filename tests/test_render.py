@@ -70,3 +70,29 @@ def test_old_runs_say_why_they_cannot_render(tmp_path):
     out = subprocess.run([sys.executable, "-m", "anvil_motion.cli", "render", str(tmp_path / "r"), "--mp4", str(tmp_path / "x.mp4")],
                          capture_output=True, text=True)
     assert out.returncode == 1 and "no shapes.bin" in out.stderr and "run the study again" in out.stderr, out
+
+
+def test_a_coloured_context_body_is_opaque():
+    """trial2: a context body given a colour still rendered translucent."""
+    import numpy as np
+    from anvil_motion.render import _scene_xml
+    shp = lambda **kw: {"vertices": np.zeros((4, 3)) + np.eye(4, 3), "triangles": np.array([[0, 1, 2]]), **kw}
+    xml = _scene_xml([shp(context=True, color=[1, 0, 0]), shp(context=True), shp(context=True, color=[0, 1, 0, 0.3])],
+                     (64, 64), None, 0.1)
+    assert 'rgba="1.0 0.0 0.0 1.0"' in xml or 'rgba="1 0 0 1.0"' in xml or 'rgba="1.0 0.0 0.0 1"' in xml, xml[:600]
+    assert "0.55" in xml  # uncoloured scenery stays translucent
+    assert " 0.3\"" in xml  # an explicit alpha is kept
+
+
+def test_show_names_what_the_run_has(tmp_path):
+    from anvil_motion.records import write_run, write_shapes
+    import numpy as np
+    sp = spec()
+    t = np.linspace(0, 0.1, 5)
+    write_run(tmp_path / "r", {"status": "ok", "series": {"th": {"unit": "rad", "t": t.tolist(), "v": [0.0] * 5}},
+                               "_poses": (["block", "arm"], np.tile(np.array([0, 0, 0, 1, 0, 0, 0], np.float32), (5, 2)),
+                                          t.astype(np.float32))})
+    write_shapes(tmp_path / "r", sp["instances"])
+    out = subprocess.run([sys.executable, "-m", "anvil_motion.cli", "render", str(tmp_path / "r"), "--mp4",
+                          str(tmp_path / "x.mp4"), "--show", "nope"], capture_output=True, text=True)
+    assert out.returncode == 1 and "no series nope" in out.stderr and "it has th" in out.stderr, out

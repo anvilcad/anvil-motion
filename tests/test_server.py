@@ -129,6 +129,14 @@ def test_cli_help_example_is_a_working_hinge(tmp_path):
     m = re.search(r"drive tau_lift: final ([-\d.eE]+) N\*m", lift.stdout)
     hand = 0.01 * 9.80665 * 0.05 * math.cos(math.radians(30))
     assert m and abs(float(m.group(1)) - hand) < 0.02 * hand, (lift.stdout, hand)
+    pk = re.search(r"peak ([-\d.eE]+) N\*m at t = ([\d.]+) s", lift.stdout)
+    assert pk and abs(abs(float(pk.group(1))) - 0.00774) < 0.02 * 0.00774 and abs(float(pk.group(2)) - 0.656) < 0.005, lift.stdout
+    lm = re.search(r"^recorded: (.+)$", lift.stdout, re.M)
+    import shutil as _sh0
+    if _sh0.which("ffmpeg") and lm:
+        rd0 = subprocess.run(cli + ["render", lm.group(1), "--mp4", "lift.mp4", "--speed", "0.5", "--title", "Arm lift",
+                                    "--time", "--show", "th,tau_lift", "--size", "320x180"], capture_output=True, text=True, cwd=tmp_path)
+        assert (rd0.returncode == 0 and (tmp_path / "lift.mp4").exists()) or "EGL" in rd0.stderr, rd0
     js = subprocess.run(cli + ["run", "arm.json", "--study", "lift", "--json", "--no-record"], capture_output=True,
                         text=True, cwd=tmp_path)
     th = json.loads(js.stdout)["series"]["th"]["v"]

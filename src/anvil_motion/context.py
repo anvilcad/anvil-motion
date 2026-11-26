@@ -105,7 +105,7 @@ def with_context(spec: dict, study: dict | None, base: Path | None = None) -> di
                 "inertia": [[1e-12, 0, 0], [0, 1e-12, 0], [0, 0, 1e-12]], "faces": [],
                 "collision": _mesh(c, base, what)}
         if c.get("color") is not None:
-            inst["color"] = list(c["color"])[:3]
+            inst["color"] = [float(x) for x in list(c["color"])[:4]]  # rgb, or rgba with an explicit alpha
         if c.get("friction") is not None:
             inst["friction"] = float(c["friction"])
         insts.append(inst)

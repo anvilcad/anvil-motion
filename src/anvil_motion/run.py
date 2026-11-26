@@ -574,7 +574,13 @@ class Run:
             if eid < 0:
                 raise RunError(f"{a.label}: seat {a.on} has no drive constraint in this model", "internal")
             d.eq_active[eid] = 1
-            drives[ai] = (eid, slot[2])
+            # Explicit stiffness k and damping b (MuJoCo's negative solref form), impedance ~1: the constraint
+            # then delivers its reference acceleration a_ref = -b*v - k*(q - target), and each step the target
+            # is set so a_ref lands the joint exactly on the next step's prescribed position (below).
+            tc = 2 * float(m.opt.timestep)
+            m.eq_solref[eid] = [-1.0 / tc ** 2, -2.0 / tc]
+            m.eq_solimp[eid] = [0.9999, 0.9999, 0.001, 0.5, 2.0]
+            drives[ai] = (eid, slot[2], slot[0], slot[1])
         default_fr = []
         for s in self.seats:
             if s.get("held"):
@@ -817,8 +823,22 @@ class Run:
                                 notes.append(f"{a.label}: seat {a.on} closes a loop; friction is not applied there yet")
                         elif a.kind == "input":
                             pin_inputs.append({**a.to, "value": v})
-                    for ai, (eid, sg) in drives.items():
-                        m.eq_data[eid, 0] = float(outs[na + ny + c.applies[ai].out]) * sg  # seat value = sg * qpos
+                    if drives:
+                        # the prescribed position at the END of this step (the expression at t + dt)
+                        # table() is an input read at the step's time: read it again at t + dt for this
+                        # (reusing this step's u left the joint one step behind its path)
+                        u_next = u.copy()
+                        for k_in, inp in enumerate(c.inputs):
+                            if inp.kind == "table":
+                                u_next[k_in] = _table_at(c.tables[inp.args[0]], t + dt)
+                        outs_next = c.fn(t + dt, y, u_next)
+                        for ai, (eid, sg, qa, va) in drives.items():
+                            q_next = float(outs_next[na + ny + c.applies[ai].out]) * sg  # seat value = sg * qpos
+                            q_n, v_n = float(d.qpos[qa]), float(d.qvel[va])
+                            # semi-implicit Euler: q_next = q_n + dt*(v_n + dt*a), so the acceleration that lands on it:
+                            a_des = (q_next - q_n) / dt ** 2 - v_n / dt
+                            k_, b_ = -float(m.eq_solref[eid, 0]), -float(m.eq_solref[eid, 1])
+                            m.eq_data[eid, 0] = q_n + (a_des + b_ * v_n) / k_  # a_ref = -b v - k (q - target) = a_des
                     vals = list(outs[:na]) + list(y) + list(u)
                     drive_slots = []
                     for ai, a in enumerate(c.applies):
@@ -845,7 +865,7 @@ class Run:
                 if drives:
                     ne = d.nefc
                     for pos_, ai in drive_slots:
-                        eid, sg = drives[ai]
+                        eid, sg = drives[ai][0], drives[ai][1]
                         rows = np.nonzero((d.efc_type[:ne] == _EQ) & (d.efc_id[:ne] == eid))[0]
                         # the joint constraint's force along its own freedom, in the seat's sign
                         vals[pos_] = float(sg * d.efc_force[rows].sum()) if len(rows) else 0.0
@@ -1054,6 +1074,31 @@ class Run:
             t_list = rec_t[::keep].tolist()
             for k, s_ in enumerate(meta):
                 series[s_["name"]] = {"unit": s_["unit"], "t": t_list, "v": arr[::keep, k].tolist() if arr.size else []}
+        drives = []
+        if c and arr.size:
+            names_all = [s_["name"] for s_ in c.series()]
+            units_all = {s_["name"]: s_["unit"] for s_ in c.series()}
+            for a in c.applies:
+                if a.kind != "prescribe" or a.to["name"] not in names_all:
+                    continue
+                col = arr[:, names_all.index(a.to["name"])]
+                kpk = int(np.argmax(np.abs(col)))
+                dr = {"name": a.to["name"], "seat": a.on, "unit": units_all[a.to["name"]], "final": float(col[-1]),
+                      "peak": float(col[kpk]), "peak_t": float(rec_t[kpk])}
+                jumps = a.to.get("jumps") or []
+                if jumps:
+                    # peaks at a jump are the table's impulse; report the peak away from them (+-10 ms) too
+                    near = np.zeros(len(rec_t), bool)
+                    for tj in jumps:
+                        near |= np.abs(rec_t - tj) <= 0.010
+                    clean = np.where(near, 0.0, np.abs(col))
+                    kc = int(np.argmax(clean))
+                    dr.update({"jumps": jumps, "peak_away_from_jumps": float(col[kc]), "peak_away_t": float(rec_t[kc])})
+                    notes.append(f"drive {a.to['name']}: peak {col[kpk]:.4g} {dr['unit']} at t = {rec_t[kpk]:.3f} s"
+                                 f"{' (at a jump of its table: an artefact)' if near[kpk] else ''}; away from the table's "
+                                 f"jumps at t = {', '.join(f'{x:g}' for x in jumps)} s the peak is {col[kc]:.4g} {dr['unit']} "
+                                 f"at t = {rec_t[kc]:.3f} s")
+                drives.append(dr)
         if keep > 1:
             notes.append(f"series stored every {keep} steps ({len(rec_t[::keep])} points of {nrec}); checks, requirements "
                          "and metrics used every step")
@@ -1134,16 +1179,35 @@ class Run:
         return {"run_id": self.run_id, "status": status, "error": ({"message": str(err), "kind": err.kind} if err else None),
                 "duration_s": sim_t, "frames": nrec, "dt": dt, "checks": checks, "checks_version": CHECKS_VERSION,
                 "requirements": reqs, "metrics": mets, "notes": notes, "series": series, "wall_s": wall,
+                "drives": drives,
                 "inputs": self.input_log,
                 "_poses": (insts, rec_pose[:npr], rec_pt[:npr])}
 
 
 def _table_at(tb: dict, t: float) -> float:
-    """A study table at time t: linear between points or held (step); the end values beyond the ends."""
+    """A study table at time t, held at its end values beyond its ends.
+    linear | step | minjerk (each segment 10s^3 - 15s^4 + 6s^5: rest, zero acceleration at every keyframe)
+    | pchip (shape-preserving, no overshoot) | cubic (clamped spline: starts and ends at rest; may overshoot)."""
     ts, vs = tb["t"], tb["v"]
-    if tb["interp"] == "step":
+    mode = tb["interp"]
+    if len(ts) == 1 or t <= ts[0]:
+        return float(vs[0])
+    if t >= ts[-1]:
+        return float(vs[-1])
+    if mode == "step":
         k = int(np.searchsorted(ts, t, side="right")) - 1
         return float(vs[max(0, min(k, len(vs) - 1))])
+    if mode == "minjerk":
+        k = int(np.searchsorted(ts, t, side="right")) - 1
+        s_ = (t - ts[k]) / (ts[k + 1] - ts[k])
+        return float(vs[k] + (vs[k + 1] - vs[k]) * (10 * s_ ** 3 - 15 * s_ ** 4 + 6 * s_ ** 5))
+    if mode in ("pchip", "cubic"):
+        f = tb.get("_f")
+        if f is None:
+            from scipy.interpolate import CubicSpline, PchipInterpolator
+            f = PchipInterpolator(ts, vs) if mode == "pchip" else CubicSpline(ts, vs, bc_type="clamped")
+            tb["_f"] = f
+        return float(f(t))
     return float(np.interp(t, ts, vs))
 
 

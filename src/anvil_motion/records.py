@@ -115,7 +115,7 @@ def write_shapes(dirpath: Path, instances: list[dict]) -> None:
             continue
         V, T = m
         rows.append({"id": inst["id"], "nv": int(len(V)), "nt": int(len(T)),
-                     **({"color": list(inst["color"])[:3]} if isinstance(inst.get("color"), (list, tuple)) else {}),
+                     **({"color": [float(x) for x in list(inst["color"])[:4]]} if isinstance(inst.get("color"), (list, tuple)) else {}),
                      **({"context": True} if inst.get("context") is not None else {})})
         verts.append(np.asarray(V, "<f4"))
         tris.append(np.asarray(T, "<i4"))

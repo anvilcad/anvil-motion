@@ -13,6 +13,7 @@ dependencies = [
     "coacd>=1.0.14",
     "mujoco>=4.0.1",
     "numpy>=2.5.5",
+    "pillow>=13.0.0",
     "pint>=0.26.2",
     "ruamel-yaml>=0.19.1",
     "scipy>=1.18.1",

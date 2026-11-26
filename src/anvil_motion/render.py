@@ -53,8 +53,13 @@ def choose_gl(mode: str = "auto") -> str:
 def _scene_xml(shapes: list[dict], size: tuple[int, int], floor_z: float | None, span: float) -> str:
     assets, bodies = [], []
     for k, s in enumerate(shapes):
-        r, g, b = s.get("color") or ((0.72, 0.70, 0.66) if s.get("context") else PALETTE[k % len(PALETTE)])
-        alpha = 0.55 if s.get("context") else 1.0  # scenery reads as scenery
+        col = list(s.get("color") or [])
+        if col:  # a colour given is opaque unless it carries its own alpha (trial2: a coloured leg came out translucent)
+            r, g, b = col[:3]
+            alpha = col[3] if len(col) > 3 else 1.0
+        else:  # uncoloured scenery reads as scenery
+            r, g, b = (0.72, 0.70, 0.66) if s.get("context") else PALETTE[k % len(PALETTE)]
+            alpha = 0.55 if s.get("context") else 1.0
         assets.append(f'<mesh name="m{k}" vertex="{" ".join(f"{x:.6g}" for x in s["vertices"].ravel())}" '
                       f'face="{" ".join(str(int(i)) for i in s["triangles"].ravel())}"/>')
         assets.append(f'<material name="c{k}" rgba="{r} {g} {b} {alpha}" specular="0.3" shininess="0.4"/>')
@@ -63,8 +68,8 @@ def _scene_xml(shapes: list[dict], size: tuple[int, int], floor_z: float | None,
     w, h = size
     tex = max(span * 0.1, 1e-3)
     return f"""<mujoco>
-  <visual><global offwidth="{w}" offheight="{h}"/><quality shadowsize="4096"/>
-    <headlight ambient="0.35 0.35 0.35" diffuse="0.45 0.45 0.45"/></visual>
+  <visual><global offwidth="{w}" offheight="{h}"/><quality shadowsize="4096" offsamples="4"/>
+    <headlight ambient="0.30 0.30 0.32" diffuse="0.32 0.32 0.32" specular="0.06 0.06 0.06"/></visual>
   <asset>
     <texture name="grid" type="2d" builtin="checker" rgb1="0.92 0.92 0.92" rgb2="0.84 0.84 0.84" width="512" height="512"/>
     <material name="floor" texture="grid" texrepeat="{1 / tex:.4g} {1 / tex:.4g}" texuniform="true"/>
@@ -72,8 +77,10 @@ def _scene_xml(shapes: list[dict], size: tuple[int, int], floor_z: float | None,
     {''.join(assets)}
   </asset>
   <worldbody>
-    <light pos="{span} {-span} {(floor_z or 0) + 3 * span}" dir="-1 1 -3" diffuse="0.6 0.6 0.6" castshadow="true"/>
-    <light pos="{-span} {span} {(floor_z or 0) + 2 * span}" dir="1 -1 -2" diffuse="0.25 0.25 0.25" castshadow="false"/>
+    <!-- key (shadows), fill from the opposite side, rim from behind: a three-point setup -->
+    <light pos="{1.5 * span} {-1.2 * span} {(floor_z or 0) + 3 * span}" dir="-1.5 1.2 -3" diffuse="0.50 0.48 0.45" specular="0.25 0.25 0.25" castshadow="true"/>
+    <light pos="{-1.5 * span} {-0.5 * span} {(floor_z or 0) + 1.5 * span}" dir="1.5 0.5 -1.5" diffuse="0.30 0.32 0.36" specular="0 0 0" castshadow="false"/>
+    <light pos="{-0.3 * span} {2 * span} {(floor_z or 0) + 2 * span}" dir="0.3 -2 -1.2" diffuse="0.22 0.22 0.22" specular="0.2 0.2 0.2" castshadow="false"/>
     {'' if floor_z is None else f'<geom type="plane" pos="0 0 {floor_z}" size="{4 * span} {4 * span} 0.01" material="floor" contype="0" conaffinity="0"/>'}
     {''.join(bodies)}
   </worldbody>
@@ -122,9 +129,65 @@ def _lowest_z(order: list[dict], P, T) -> float:
     return lo
 
 
+def _font(px: int, bold: bool = False):
+    from PIL import ImageFont
+    try:
+        path = subprocess.run(["fc-match", "-f", "%{file}", "sans:bold" if bold else "sans"], capture_output=True,
+                              text=True, timeout=5).stdout.strip()
+        if path:
+            return ImageFont.truetype(path, px)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ImageFont.load_default(size=px)  # no fontconfig: Pillow's own font
+
+
+class Captions:
+    """Text over each frame: a title (top centre), the time and named series values (top left)."""
+
+    def __init__(self, size, title: str | None, show_time: bool, series: dict[str, dict], speed: float):
+        self.w, self.h = size
+        self.title, self.show_time, self.series, self.speed = title, show_time, series, speed
+        self.f_title = _font(max(12, self.h // 22), bold=True)
+        self.f_text = _font(max(10, self.h // 30))
+
+    def active(self) -> bool:
+        return bool(self.title or self.show_time or self.series)
+
+    def draw(self, px: np.ndarray, t: float) -> np.ndarray:
+        from PIL import Image, ImageDraw
+        img = Image.fromarray(px).convert("RGBA")
+        over = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        dr = ImageDraw.Draw(over)
+        pad = max(6, self.h // 60)
+        if self.title:
+            box = dr.textbbox((0, 0), self.title, font=self.f_title)
+            tw, th = box[2] - box[0], box[3] - box[1]
+            x0 = (self.w - tw) // 2
+            dr.rounded_rectangle([x0 - pad, pad, x0 + tw + pad, 2 * pad + th + pad // 2], radius=pad,
+                                 fill=(255, 255, 255, 190))
+            dr.text((x0, pad + pad // 2 - box[1]), self.title, font=self.f_title, fill=(20, 24, 32, 255))
+        lines = []
+        if self.show_time:
+            lines.append(f"t = {t:.3f} s" + (f"   ({self.speed:g}x)" if self.speed != 1 else ""))
+        for name, sr in self.series.items():
+            ts, vs = sr["t"], sr["v"]
+            k = max(0, min(int(np.searchsorted(ts, t, side="right")) - 1, len(vs) - 1))
+            lines.append(f"{name} = {vs[k]:.4g} {sr.get('unit', '')}".rstrip())
+        if lines:
+            y = pad + (3 * pad + self.f_title.size if self.title else 0)
+            boxes = [dr.textbbox((0, 0), ln, font=self.f_text) for ln in lines]
+            lh = max(b[3] - b[1] for b in boxes) + pad // 2
+            wmax = max(b[2] - b[0] for b in boxes)
+            dr.rounded_rectangle([pad, y, 3 * pad + wmax, y + pad + lh * len(lines)], radius=pad, fill=(255, 255, 255, 170))
+            for i, ln in enumerate(lines):
+                dr.text((2 * pad, y + pad // 2 + i * lh - boxes[i][1]), ln, font=self.f_text, fill=(20, 24, 32, 255))
+        return np.asarray(Image.alpha_composite(img, over).convert("RGB"))
+
+
 def render_run(run_dir: Path, mp4: Path | None = None, frames_dir: Path | None = None, fps: float = 30.0,
                size: tuple[int, int] = (1280, 720), camera: str | None = None, speed: float = 1.0,
-               gl: str = "auto", progress=None, floor: str = "auto") -> dict:
+               gl: str = "auto", progress=None, floor: str = "auto", title: str | None = None,
+               show_time: bool = False, show: list[str] | None = None) -> dict:
     from .records import read_poses, read_shapes
     used = choose_gl(gl)
     import mujoco
@@ -183,6 +246,16 @@ def render_run(run_dir: Path, mp4: Path | None = None, frames_dir: Path | None =
                                        str(frames_dir / "frame_%05d.png")], stdin=subprocess.PIPE))
     if not sinks:
         raise ValueError("render: give --mp4 FILE and/or --out DIR")
+    cap_series = {}
+    if show:
+        from .records import read_result
+        res = read_result(run_dir) or {}
+        have = res.get("series") or {}
+        unknown = [n for n in show if n not in have]
+        if unknown:
+            raise ValueError(f"--show: no series {', '.join(unknown)} in this run; it has {', '.join(have) or 'none'}")
+        cap_series = {n: have[n] for n in show}
+    caps = Captions(size, title, show_time, cap_series, speed)
     t0 = time.perf_counter()
     last = 0.0
     for f in range(n):
@@ -195,6 +268,8 @@ def render_run(run_dir: Path, mp4: Path | None = None, frames_dir: Path | None =
         mujoco.mj_kinematics(m, d)
         r.update_scene(d, camera=cam)
         px = r.render()
+        if caps.active():
+            px = caps.draw(px, t)
         for s in sinks:
             s.stdin.write(px.tobytes())
         if progress and time.perf_counter() - last > 1.0:
@@ -219,7 +294,8 @@ def main_cli(a) -> int:
         print(f"\r  frame {i}/{n} ({100 * i / n:.0f} %)", end="", file=sys.stderr, flush=True)
     try:
         out = render_run(Path(a.run), Path(a.mp4) if a.mp4 else None, Path(a.out) if a.out else None, a.fps,
-                         tuple(int(x) for x in a.size.lower().split("x")), a.camera, a.speed, a.gl, prog, a.floor)
+                         tuple(int(x) for x in a.size.lower().split("x")), a.camera, a.speed, a.gl, prog, a.floor,
+                         a.title, a.time, [x.strip() for x in a.show.split(",")] if a.show else None)
     except (ValueError, RuntimeError, FileNotFoundError) as e:
         print(f"\nrender: {e}", file=sys.stderr)
         return 1

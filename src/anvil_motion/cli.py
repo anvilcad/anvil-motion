@@ -48,12 +48,12 @@ A complete example (examples/servo-arm.json is a worked one; units are SI: m, kg
                 "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
                 "equations": [{"id": "a", "kind": "algebraic", "expr": "th = -angle(arm~block)"}]},
                {"id": "lift", "kind": "motion", "time": {"end": "1.2 s"},
-                "tables": [{"name": "path", "unit": "deg", "t": [0, 0.5, 0.7, 1.2], "v": [0, 0, 30, 30]}],
+                "tables": [{"name": "path", "unit": "deg", "t": [0, 0.5, 0.7, 1.2], "v": [0, 0, 30, 30], "interp": "minjerk"}],
                 "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
                 "equations": [{"id": "a", "kind": "algebraic", "expr": "th = -angle(arm~block)"}],
                 "apply": [{"prescribe": "-table(\\"path\\")", "on": "arm~block", "name": "tau_lift"}]},
                {"id": "scene", "kind": "motion", "time": {"end": "1.2 s"},
-                "tables": [{"name": "path", "unit": "deg", "t": [0, 0.5, 0.7, 1.2], "v": [0, 0, 30, 30]}],
+                "tables": [{"name": "path", "unit": "deg", "t": [0, 0.5, 0.7, 1.2], "v": [0, 0, 30, 30], "interp": "minjerk"}],
                 "apply": [{"prescribe": "-table(\\"path\\")", "on": "arm~block"}],
                 "context": [{"id": "table", "box": ["200 mm", "100 mm", "20 mm"], "pose": {"pos": [0, 0, "-70 mm"]}},
                             {"id": "hand", "box": ["30 mm", "30 mm", "30 mm"], "color": [0.9, 0.75, 0.6],
@@ -69,7 +69,13 @@ series DRIVE. With the example above saved as arm.json:
 
   anvil-motion run arm.json --study lift
     -> th follows the table to 30 deg; "drive tau_lift: final 0.00425 N*m": the arm's weight moment
-       m g x cos(30 deg) = 0.01 kg * 9.80665 m/s^2 * 0.05 m * 0.866
+       m g x cos(30 deg) = 0.01 kg * 9.80665 m/s^2 * 0.05 m * 0.866; peak 0.00774 N*m at t = 0.656 s:
+       m g x cos(th) - I th'' on the minimum-jerk path, I = 4.5e-5 kg m^2 about the pivot
+  anvil-motion render RUN_DIR --mp4 lift.mp4 --speed 0.5 --title "Arm lift" --time --show th,tau_lift
+
+Table interpolation: "linear" (default), "step", "minjerk" (rest at every keyframe), "pchip" (no overshoot),
+"cubic". A linear table's velocity jumps at its keyframes; a drive meets an impulse there, so the run warns
+and also reports the drive's peak away from those times.
 
 Context bodies are scenery in a study's "context": a box, an STL ("stl": FILE, "unit": "mm") or a mesh,
 at a pose or moving through "keyframes"; they collide only with "collide": true. The render floor is
@@ -137,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="auto: the GPU unless a game is running (then software rendering)")
     rd.add_argument("--floor", default="auto",
                     help="auto (the lowest point any part reaches, over every frame) | none | a height in m")
+    rd.add_argument("--title", help="a caption at the top of every frame")
+    rd.add_argument("--time", action="store_true", help="show the simulated time")
+    rd.add_argument("--show", help="show these series' values, e.g. tau_lift,th")
     rd.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "render":
@@ -265,14 +274,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {ch['status']:5s} {ch['name']}: {ch['detail']}")
         for n in res["notes"]:
             print("  note:", n)
-        for ap in (c.applies if c else []):
-            if ap.kind == "prescribe":
-                sr = res["series"].get(ap.to["name"])
-                if sr and sr["v"]:
-                    vv = sr["v"]
-                    kpk = max(range(len(vv)), key=lambda i: abs(vv[i]))
-                    print(f"  drive {ap.to['name']}: final {vv[-1]:.3g} {sr['unit']}, peak {vv[kpk]:.3g} {sr['unit']} "
-                          f"at t = {sr['t'][kpk]:.3f} s")
+        for dr in res.get("drives", []):
+            line = (f"  drive {dr['name']}: final {dr['final']:.3g} {dr['unit']}, peak {dr['peak']:.3g} {dr['unit']} "
+                    f"at t = {dr['peak_t']:.3f} s")
+            if dr.get("jumps"):
+                line += (f"; away from its table's jumps: peak {dr['peak_away_from_jumps']:.3g} {dr['unit']} "
+                         f"at t = {dr['peak_away_t']:.3f} s")
+            print(line)
         if rec_dir:
             print(f"recorded: {rec_dir}")
             print(f"  video: anvil-motion render {rec_dir} --mp4 run.mp4 --speed 0.25")

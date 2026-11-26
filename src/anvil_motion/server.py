@@ -353,7 +353,8 @@ class Service:
 
     async def run_render(self, run_id: str, mp4: str | None = None, frames_dir: str | None = None, fps: float = 30.0,
                          size: str = "1280x720", camera: str | None = None, speed: float = 1.0, gl: str = "auto",
-                         out: str | None = None, floor: str | float = "auto") -> dict:
+                         out: str | None = None, floor: str | float = "auto", title: str | None = None,
+                         time: bool = False, show: list | str | None = None) -> dict:
         """A recorded run as a video (trial2: videos were their top deliverable). Renders in its own process
         (memory capped at ANVIL_MOTION_RENDER_MB, default 1024) with motion.progress {op: "render"}. The mp4
         goes to <run dir>/video.mp4 unless `mp4` names a path."""
@@ -376,7 +377,8 @@ class Service:
         args = [_sys.executable, "-m", "anvil_motion.cli", "render", str(d), "--fps", str(fps), "--size", size,
                 "--speed", str(speed), "--gl", gl, "--floor", str(floor), "--json"]
         args += (["--mp4", str(out)] if out else []) + (["--out", frames_dir] if frames_dir else []) + \
-                (["--camera", camera] if camera else [])
+                (["--camera", camera] if camera else []) + (["--title", title] if title else []) + \
+                (["--time"] if time else []) + (["--show", show if isinstance(show, str) else ",".join(show)] if show else [])
         budget = float(os.environ.get("ANVIL_MOTION_RENDER_MB", "1024"))
         sess = self.s
         proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
