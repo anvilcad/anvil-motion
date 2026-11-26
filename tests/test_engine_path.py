@@ -159,3 +159,31 @@ def test_cli_chain_spec_run_render(tmp_path):
     finally:
         eng.terminate()
         eng.wait(10)
+
+
+def test_a_placement_of_a_missing_part_is_named(tmp_path):
+    """trial2: an assembly kept placing part 'yoke' after it left the project; motion said only
+    "engine part.mass_properties: no part 'yoke'". It must name the placement, the part and the file."""
+    proj = tmp_path / "dangling.anvil.json"
+    doc = json.loads(Path(FIX).read_text())
+    doc["assembly"]["instances"].append({"id": "ghost1", "part": "ghost", "pose": {"pos": [0, 0, 0], "quat": [1, 0, 0, 0]}})
+    proj.write_text(json.dumps(doc))
+    eport = free_port()
+    eng = subprocess.Popen([ENGINE, "serve", "--port", str(eport), "--project", str(proj)],
+                           env={**os.environ, "ANVIL_DATA": str(tmp_path / "engine-data")},
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", eport), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.2)
+        ex = subprocess.run([sys.executable, "-m", "anvil_motion.cli", "spec", "--engine", f"ws://127.0.0.1:{eport}"],
+                            capture_output=True, text=True)
+        print("\n" + ex.stderr.strip())
+        assert ex.returncode == 1
+        assert "places instance 'ghost1' of part 'ghost'" in ex.stderr and "dangling.anvil.json" in ex.stderr, ex.stderr
+    finally:
+        eng.terminate()
+        eng.wait(10)

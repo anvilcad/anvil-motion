@@ -71,7 +71,17 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
         for inst in asm.get("instances", []):
             pid = inst["part"]
             if pid not in parts:
-                mp = await call("part.mass_properties", part=pid)
+                try:
+                    mp = await call("part.mass_properties", part=pid)
+                except EngineError as e:
+                    if "no part" not in str(e):
+                        raise
+                    # trial2: an assembly kept placing a part deleted from the project, and motion said only
+                    # "engine part.mass_properties: no part 'yoke'"; name the placement and the file
+                    where = (doc or {}).get("path") or "the project the engine has open"
+                    raise EngineError(f"the assembly places instance {inst['id']!r} of part {pid!r}, which {where} does "
+                                      "not contain (deleted, or the assembly came from another project): remove the "
+                                      "placement with assembly.instance_delete, or add the part", "validation") from e
                 faces = await call("geometry.faces", part=pid)
                 from .collision import from_tessellation
                 tess = await call("geometry.tessellate", part=pid)
