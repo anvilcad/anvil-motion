@@ -566,7 +566,9 @@ class Run:
                 if (s["id"], dof) in own:
                     continue
                 if mu is None:
-                    notes.append(f"seat {s['id']}: no surface or material friction data; frictionless")
+                    note = f"seat {s['id']}: no surface or material friction data; frictionless"
+                    if note not in notes:  # once per seat, not per freedom
+                        notes.append(note)
                     continue
                 if sio[s["id"]].loop:
                     notes.append(f"seat {s['id']}: closes a loop; default friction is not applied there yet")

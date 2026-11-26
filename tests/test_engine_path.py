@@ -12,6 +12,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -96,6 +97,15 @@ def test_committed_snap_is_what_runs(tmp_path):
                           f"pin z range over {len(zs)} streamed frames: {min(zs, default=-0.01):.6f}..{max(zs, default=-0.01):.6f} m; "
                           f"{checks['seat_kept']['detail']}")
         asyncio.run(main())
+        # the same project as a spec file through the CLI (trial2: "where do I get a spec?")
+        out = tmp_path / "pin.spec.json"
+        ex = subprocess.run([sys.executable, "-m", "anvil_motion.cli", "spec", "--engine", eurl, "--out", str(out)],
+                            capture_output=True, text=True)
+        assert ex.returncode == 0, ex
+        sp = json.loads(out.read_text())
+        assert sorted(i["id"] for i in sp["instances"]) == ["block", "pin"] and all(i.get("faces") for i in sp["instances"])
+        seats = subprocess.run([sys.executable, "-m", "anvil_motion.cli", "seats", str(out)], capture_output=True, text=True)
+        assert "block~pin" in seats.stdout, seats
     finally:
         eng.terminate()
         eng.wait(10)

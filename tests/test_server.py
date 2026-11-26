@@ -104,3 +104,20 @@ def test_empty_assembly_is_not_an_error(tmp_path):
                 assert r["result"]["seats"] == [] and any("no instances yet" in w for w in r["result"]["warnings"])
                 assert (await c.call("seats.list"))["result"] == []
     asyncio.run(main())
+
+
+def test_cli_help_example_is_a_working_hinge(tmp_path):
+    """trial2: `anvil-motion --help` gave no idea what a spec is; its example must stay a real one."""
+    import subprocess
+    import sys
+    from anvil_motion.cli import SPEC_HELP
+    txt = SPEC_HELP[SPEC_HELP.index('  {"instances"'):SPEC_HELP.index("\nFaces:")]
+    f = tmp_path / "ex.json"
+    f.write_text(json.dumps(json.loads(txt)))
+    cli = [sys.executable, "-m", "anvil_motion.cli"]
+    seats = subprocess.run(cli + ["seats", str(f)], capture_output=True, text=True)
+    assert seats.returncode == 0 and "arm~block" in seats.stdout and "hinge" in seats.stdout, seats
+    run = subprocess.run(cli + ["run", str(f), "--study", "swing"], capture_output=True, text=True)
+    assert run.returncode == 0 and "status ok" in run.stdout, run
+    sug = subprocess.run(cli + ["suggest", str(f), "arm"], capture_output=True, text=True)
+    assert sug.returncode == 0 and "arm turns in block's" in sug.stdout and "instance-set-pose" in sug.stdout, sug

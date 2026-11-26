@@ -11,8 +11,51 @@ from pathlib import Path
 from . import __version__
 
 
+SPEC_HELP = """\
+A SPEC is a JSON file describing an assembly: its parts as placed, their mass properties and the
+faces motion recognises seats from (a shaft in a bore is a hinge; joints come from geometry).
+Get one from an engine project rather than writing it by hand:
+
+  anvil-motion spec --project design/robot.anvil.json --out robot.spec.json
+  anvil-motion seats robot.spec.json             # what moves and how, in plain words
+  anvil-motion suggest robot.spec.json arm       # every way the part "arm" fits, with the pose
+  anvil-motion run robot.spec.json --study swing # a motion study stored in the project
+  anvil-motion render RUN_DIR --mp4 swing.mp4    # a recorded run as a video
+
+A complete example (examples/servo-arm.json is a worked one; units are SI: m, kg, kg*m^2):
+
+  {"instances": [
+     {"id": "block", "grounded": true, "pose": {"pos": [0, 0, 0], "quat": [1, 0, 0, 0]},
+      "mass": 0.05, "com": [0, 0, 0], "inertia": [[1e-5,0,0],[0,1e-5,0],[0,0,1e-5]],
+      "faces": [{"ref": "bore", "type": "cylinder", "origin": [0,0,0], "axis": [0,1,0],
+                 "radius": 0.0041, "axial_range": [-0.01, 0.01], "inner": true},
+                {"ref": "front", "type": "plane", "origin": [0,0.01,0], "normal": [0,1,0], "u": [1,0,0],
+                 "extent": [[-0.02,0.02],[-0.02,0.02]]},
+                {"ref": "back", "type": "plane", "origin": [0,-0.01,0], "normal": [0,-1,0], "u": [1,0,0],
+                 "extent": [[-0.02,0.02],[-0.02,0.02]]}]},
+     {"id": "arm", "pose": {"pos": [0, 0, 0], "quat": [1, 0, 0, 0]},
+      "mass": 0.01, "com": [0.05, 0, 0], "inertia": [[1e-6,0,0],[0,2e-5,0],[0,0,2e-5]],
+      "faces": [{"ref": "pin", "type": "cylinder", "origin": [0,0,0], "axis": [0,1,0],
+                 "radius": 0.004, "axial_range": [-0.012, 0.011], "inner": false},
+                {"ref": "shoulder", "type": "plane", "origin": [0,0.01,0], "normal": [0,-1,0], "u": [1,0,0],
+                 "extent": [[-0.01,0.01],[-0.01,0.01]]},
+                {"ref": "collar", "type": "plane", "origin": [0,-0.01,0], "normal": [0,1,0], "u": [1,0,0],
+                 "extent": [[-0.01,0.01],[-0.01,0.01]]}]}],
+   "surfaces": [],
+   "studies": [{"id": "swing", "kind": "motion", "time": {"end": "1 s"},
+                "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
+                "equations": [{"id": "a", "kind": "algebraic", "expr": "th = -angle(arm~block)"}]}]}
+
+Faces: "plane" (origin, normal, u, extent) | "cylinder" (origin, axis, radius, axial_range, inner)
+| "sphere" (centre, radius, inner). Optional per part: "collision" {vertices, triangles} for contact.
+Writing studies: docs/AUTHORING.md in this repository.
+"""
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="anvil-motion", description="Assembly multibody simulation for anvil.")
+    ap = argparse.ArgumentParser(
+        prog="anvil-motion", description="Assembly multibody simulation for anvil.",
+        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=SPEC_HELP)
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="JSON-RPC server on ws://127.0.0.1:7881")
@@ -24,6 +67,15 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--study", help="study id inside the spec, or a study JSON file")
     r.add_argument("--json", action="store_true", help="print the full result as JSON")
     sub.add_parser("seats", help="list the seats of a spec").add_argument("spec")
+    sg = sub.add_parser("suggest", help="every way a part fits in or on the others, best first, with the pose to commit")
+    sg.add_argument("spec")
+    sg.add_argument("instance")
+    sg.add_argument("--onto", help="only fits onto this instance")
+    sg.add_argument("--json", action="store_true")
+    ex = sub.add_parser("spec", help="write the motion spec of an engine project (what the other commands read)")
+    ex.add_argument("--engine", default="ws://127.0.0.1:7878", help="engine URL (default the running engine)")
+    ex.add_argument("--project", help="an .anvil.json project for the engine to open (default: the one it has open)")
+    ex.add_argument("--out", help="write here (default stdout)")
     st = sub.add_parser("status", help="is the running service busy? exit 0 idle, 3 busy, 1 not reachable")
     st.add_argument("--url", default="ws://127.0.0.1:7881")
     st.add_argument("--json", action="store_true")
@@ -50,9 +102,46 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "status":
         return _status(a.url, a.json)
+    if a.cmd == "spec":
+        from .engine import EngineError, fetch_spec
+        try:
+            spec, _ = asyncio.run(fetch_spec(a.engine, str(Path(a.project).resolve()) if a.project else None))
+        except EngineError as e:
+            print(f"spec: {e}", file=sys.stderr)
+            return 1
+        text = json.dumps(spec)
+        if a.out:
+            Path(a.out).write_text(text)
+            print(f"wrote {a.out}: {len(spec.get('instances', []))} parts, {len(spec.get('studies', []))} motion studies",
+                  file=sys.stderr)
+        else:
+            print(text)
+        return 0
     from .assembly import load
     spec = json.loads(Path(a.spec).read_text())
     asm = load(spec)
+    if a.cmd == "suggest":
+        from .seats import suggest
+        from .spatial import Pose
+        insts = {i["id"]: i for i in spec.get("instances", [])}
+        if a.instance not in insts:
+            print(f"no instance {a.instance!r}; instances: {', '.join(insts) or 'none'}", file=sys.stderr)
+            return 2
+        faces = {k: v.get("faces") or [] for k, v in insts.items()}
+        poses = {k: Pose.from_dict(v.get("pose")) for k, v in insts.items() if k != a.instance}
+        coms = {k: Pose.from_dict(v.get("pose")).apply(v.get("com", [0, 0, 0])) for k, v in insts.items()}
+        sug = suggest(a.instance, faces, poses, Pose.from_dict(insts[a.instance].get("pose")), a.onto, coms)
+        if a.json:
+            print(json.dumps(sug, default=float))
+        elif not sug:
+            print(f"nothing {a.instance} has fits anything: a seat needs a shaft in a bore (radial play 0-0.5 mm) "
+                  "or a ball in a socket; check the two radii")
+        else:
+            for k, s_ in enumerate(sug):
+                p = s_["pose"]
+                print(f"{k + 1}. {s_['description']}\n   pose {json.dumps(p)}")
+            print(f"commit one with: anvil assembly instance-set-pose '{{\"id\": \"{a.instance}\", \"pose\": <pose>}}'")
+        return 0 if sug else 3
     if a.cmd == "seats":
         for st in asm.seats:
             print(f"{st['id']:24s} {st['kind']:12s} clearance {st['clearance'] * 1e3:.3f} mm  {'; '.join(st['notes'])}")
