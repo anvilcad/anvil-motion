@@ -120,4 +120,4 @@ def test_cli_help_example_is_a_working_hinge(tmp_path):
     run = subprocess.run(cli + ["run", str(f), "--study", "swing"], capture_output=True, text=True)
     assert run.returncode == 0 and "status ok" in run.stdout, run
     sug = subprocess.run(cli + ["suggest", str(f), "arm"], capture_output=True, text=True)
-    assert sug.returncode == 0 and "arm turns in block's" in sug.stdout and "instance-set-pose" in sug.stdout, sug
+    assert sug.returncode == 0 and "arm turns in block's" in sug.stdout and "--apply N" in sug.stdout, sug

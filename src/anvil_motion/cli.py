@@ -154,7 +154,8 @@ def main(argv: list[str] | None = None) -> int:
             for k, s_ in enumerate(sug):
                 p = s_["pose"]
                 print(f"{k + 1}. {s_['description']}\n   pose {json.dumps(p)}")
-            print(f"commit one with: anvil assembly instance-set-pose '{{\"id\": \"{a.instance}\", \"pose\": <pose>}}'")
+            print(f"commit one in the engine project with: anvil motion suggest {a.instance}"
+                  f"{' --onto ' + a.onto if a.onto else ''} --apply N (N counts from 0)")
         return 0 if sug else 3
     if a.cmd == "seats":
         for st in asm.seats:

@@ -149,8 +149,8 @@ def load(spec: dict, options: dict | None = None) -> Assembly:
         # An empty assembly is where every project starts: not an error (Ask got "assembly has no
         # instances" as an error and gave up); say what to do instead.
         notes = notes + ["the assembly has no instances yet: place parts with the engine's assembly.instance_add, "
-                         "then seat each moving part: ask Ask to seat it (its assembly_seat tool), or list the fits "
-                         "with `anvil-motion suggest SPEC INSTANCE` and commit one with `anvil assembly instance-set-pose`"]
+                         "then seat each moving part: `anvil motion suggest INSTANCE --apply 0` (lists every fit and "
+                         "commits the first), or ask Ask to seat it"]
     sdicts = [s.to_dict() for s in seats]
     for sd, st in zip(sdicts, seats):
         if st.a in grounded and st.b in grounded:

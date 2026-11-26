@@ -43,6 +43,9 @@ def test_run_render_makes_a_video(tmp_path):
                 await c.wait_any(("motion.done",), timeout=60)
                 task = asyncio.create_task(c.call("run.render", run_id=rid, speed=0.5, size="640x360"))
                 r = await task
+                # the anvil CLI's form: {run_id, out: <absolute .mp4 path>}
+                r2 = await c.call("run.render", run_id=rid, out=str(tmp_path / "cli.mp4"), size="320x180")
+                assert "result" in r2 and Path(r2["result"]["mp4"]) == tmp_path / "cli.mp4" and (tmp_path / "cli.mp4").exists(), r2
                 return rid, r
     rid, r = asyncio.run(main())
     if "error" in r and "EGL" in r["error"]["message"]:

@@ -348,12 +348,18 @@ class Service:
         return out
 
     async def run_render(self, run_id: str, mp4: str | None = None, frames_dir: str | None = None, fps: float = 30.0,
-                         size: str = "1280x720", camera: str | None = None, speed: float = 1.0, gl: str = "auto") -> dict:
+                         size: str = "1280x720", camera: str | None = None, speed: float = 1.0, gl: str = "auto",
+                         out: str | None = None) -> dict:
         """A recorded run as a video (trial2: videos were their top deliverable). Renders in its own process
         (memory capped at ANVIL_MOTION_RENDER_MB, default 1024) with motion.progress {op: "render"}. The mp4
         goes to <run dir>/video.mp4 unless `mp4` names a path."""
         import sys as _sys
         from .child import rss_mb
+        if out:  # the anvil CLI's form (`anvil motion render RUN --mp4 FILE` sends out): a video file, else frames
+            if Path(out).suffix.lower() in (".mp4", ".mkv", ".mov", ".webm"):
+                mp4 = mp4 or out
+            else:
+                frames_dir = frames_dir or out
         d = None
         e = self.runs.get(run_id)
         for base in ([e.get("runs_dir")] if e else []) + [self.s.runs_dir]:
