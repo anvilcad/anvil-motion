@@ -1150,9 +1150,11 @@ def load_poses(path: Path):
     return read_poses(path.parent)
 
 
-# The newest CONTRACT.md revision whose motion parts this motiond implements (r77 recorded runs, r78 stable
-# seat ids, r79 bonds and thread tags). Raise it in the commit that ships a newer motion section.
-CONTRACT_REV = "r79"
+# The newest CONTRACT.md revision whose motion parts this motiond implements: r77 recorded runs, r78 stable
+# seat ids, r79 bonds and thread tags, r82 section 51.11 (features shipped before a section described
+# them; checked item by item). r80/r81 are engine-only. Ask warns under a section newer than this, so raise
+# it in the commit that ships a newer motion section, and only then.
+CONTRACT_REV = "r82"
 # What this motiond ships, by name; a client checks a name here before presenting a feature as working.
 # Some are ahead of the contract (a CR is with anvil-f8): add a name in the commit that ships it.
 FEATURES = {
