@@ -79,11 +79,26 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
                 parts[pid] = {"mass": mp["mass"], "com": mp["com"], "inertia": mp["inertia"],
                               "faces": normalise_faces(faces.get("faces", []) if isinstance(faces, dict) else faces),
                               **({"collision": col} if col else {})}
-        spec = {"name": (doc or {}).get("name", "assembly"), "revision": asm.get("revision", 0),
+        # project.get answers {document, path}; the document lists study IDS, the bodies come from study.get
+        # (trial2: a motion study stored with `anvil study put` never reached the spec: "0 motion studies")
+        document = (doc or {}).get("document", doc) or {}
+        studies = []
+        for sref in document.get("studies") or []:
+            if isinstance(sref, dict):
+                body = sref
+            else:
+                try:
+                    got_s = await call("study.get", id=sref)
+                except EngineError:
+                    continue
+                body = (got_s or {}).get("study", got_s) or {}
+            if body.get("kind") == "motion":
+                studies.append(body)
+        spec = {"name": document.get("name", "assembly"), "revision": asm.get("revision", 0),
                 "instances": [{**{k: v for k, v in i.items()}, **parts[i["part"]]} for i in asm.get("instances", [])],
                 "surfaces": asm.get("surfaces", []),
                 "bonds": asm.get("bonds", []),  # assembly.bond_set (exo-trial M20; engine half by anvil-f8)
-                "studies": [s for s in (doc or {}).get("studies", []) if s.get("kind") == "motion"],
+                "studies": studies,
                 "engine_warnings": engine_warnings}
         return spec, (doc or {}).get("path")
     finally:

@@ -19,8 +19,8 @@ Get one from an engine project rather than writing it by hand:
   anvil-motion spec --project design/robot.anvil.json --out robot.spec.json
   anvil-motion seats robot.spec.json             # what moves and how, in plain words
   anvil-motion suggest robot.spec.json arm       # every way the part "arm" fits, with the pose
-  anvil-motion run robot.spec.json --study swing # a motion study stored in the project
-  anvil-motion render RUN_DIR --mp4 swing.mp4    # a recorded run as a video
+  anvil-motion run robot.spec.json --study swing # runs it and prints "recorded: RUN_DIR"
+  anvil-motion render RUN_DIR --mp4 swing.mp4 --speed 0.25   # that run as a video
 
 A complete example (examples/servo-arm.json is a worked one; units are SI: m, kg, kg*m^2):
 
@@ -66,6 +66,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("spec")
     r.add_argument("--study", help="study id inside the spec, or a study JSON file")
     r.add_argument("--json", action="store_true", help="print the full result as JSON")
+    r.add_argument("--out", help="record the run under this runs directory (default: next to the spec, "
+                                 "<spec dir>/.anvil-motion/<spec name>/runs/<run_id>)")
+    r.add_argument("--no-record", action="store_true", help="do not record the run")
     sub.add_parser("seats", help="list the seats of a spec").add_argument("spec")
     sg = sub.add_parser("suggest", help="every way a part fits in or on the others, best first, with the pose to commit")
     sg.add_argument("spec")
@@ -133,6 +136,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     from .assembly import load
     spec = json.loads(Path(a.spec).read_text())
+    if a.cmd == "run":
+        # concave parts collide as their convex pieces; with their hull a part seated in a cut-out
+        # starts inside it (exo-trial M26). Wait for the decompositions, as the service does.
+        from .collision import Decomposer, prepare, typical_seconds
+        _, pend = prepare(spec, Decomposer())
+        if pend:
+            names = ", ".join(i for i, _k, _f in pend)
+            print(f"decomposing {names} for contact (typical {typical_seconds():.0f} s each, cached after) ...",
+                  file=sys.stderr, flush=True)
+            for _i, _k, f_ in pend:
+                f_.result()
+            prepare(spec, None)
     asm = load(spec)
     if a.cmd == "suggest":
         from .seats import suggest
@@ -183,9 +198,22 @@ def main(argv: list[str] | None = None) -> int:
             last[0] = _t.monotonic()
             print(f"\r  {100 * params['progress']:5.1f} %  t = {params['t_sim']:.3f} s  ETA {params['eta_s']:.0f} s ",
                   end="", file=sys.stderr, flush=True)
-    res = asyncio.run(Run("cli", asm.built, c, asm.seats, spec.get("surfaces", []),
+    import time as _t
+    import uuid as _uuid
+    run_id = f"r{_t.strftime('%Y%m%d-%H%M%S')}-{_uuid.uuid4().hex[:4]}"
+    res = asyncio.run(Run(run_id, asm.built, c, asm.seats, spec.get("surfaces", []),
                           RunOptions(realtime=False, frame_hz=2.0), progress, faces=asm.faces).execute())
     print("\r" + " " * 60 + "\r", end="", file=sys.stderr)
+    rec_dir = None
+    if not a.no_record and "_poses" in res:
+        from .records import write_run, write_shapes
+        sp = Path(a.spec).resolve()
+        name = sp.name[: -len(".json")] if sp.name.endswith(".json") else sp.stem
+        runs = Path(a.out) if a.out else sp.parent / ".anvil-motion" / name / "runs"
+        rec_dir = runs / run_id
+        write_run(rec_dir, res)
+        write_shapes(rec_dir, spec.get("instances", []))
+        res["recorded"] = str(rec_dir)
     if a.json:
         print(json.dumps({k: v for k, v in res.items() if not k.startswith("_")}, default=float))
     else:
@@ -194,6 +222,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {ch['status']:5s} {ch['name']}: {ch['detail']}")
         for n in res["notes"]:
             print("  note:", n)
+        if rec_dir:
+            print(f"recorded: {rec_dir}")
+            print(f"  video: anvil-motion render {rec_dir} --mp4 run.mp4 --speed 0.25")
     failed_req = any(r["status"] != "pass" for r in res["requirements"])
     return 0 if res["status"] == "ok" and not failed_req else 1
 

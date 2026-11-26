@@ -109,3 +109,53 @@ def test_committed_snap_is_what_runs(tmp_path):
     finally:
         eng.terminate()
         eng.wait(10)
+
+
+def test_cli_chain_spec_run_render(tmp_path):
+    """trial2 (t2-mech): a motion study stored with `anvil study put` did not reach the spec ("0 motion
+    studies"), and `anvil-motion run` recorded nothing, so `render` had nothing to render. The chain the
+    help prints, exactly: spec -> run (recorded) -> render -> mp4."""
+    import re
+    proj = tmp_path / "pin-block.anvil.json"
+    shutil.copy(FIX, proj)
+    eport = free_port()
+    eng = subprocess.Popen([ENGINE, "serve", "--port", str(eport), "--project", str(proj)],
+                           env={**os.environ, "ANVIL_DATA": str(tmp_path / "engine-data")},
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", eport), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.2)
+        eurl = f"ws://127.0.0.1:{eport}"
+        study = {"id": "drop", "kind": "motion", "question": "where does the pin land?", "time": {"end": "0.3 s"},
+                 "free": ["pin"]}
+
+        async def put():
+            async with connect(eurl) as es:
+                e = Client(es)
+                r = await e.call("study.put", study=study)
+                assert "error" not in r, r
+        asyncio.run(put())
+        cli = [sys.executable, "-m", "anvil_motion.cli"]
+        spec_f = tmp_path / "pin.spec.json"
+        ex = subprocess.run(cli + ["spec", "--engine", eurl, "--out", str(spec_f)], capture_output=True, text=True)
+        assert ex.returncode == 0 and "1 motion studies" in ex.stderr, ex
+        run = subprocess.run(cli + ["run", str(spec_f), "--study", "drop"], capture_output=True, text=True)
+        m = re.search(r"^recorded: (.+)$", run.stdout, re.M)
+        assert m, run
+        run_dir = Path(m.group(1))
+        assert run_dir.parent == tmp_path / ".anvil-motion" / "pin.spec" / "runs"
+        assert (run_dir / "poses.bin").exists() and (run_dir / "shapes.bin").exists()
+        if not shutil.which("ffmpeg"):
+            return
+        mp4 = tmp_path / "drop.mp4"
+        rd = subprocess.run(cli + ["render", str(run_dir), "--mp4", str(mp4), "--speed", "0.25", "--size", "320x180"],
+                            capture_output=True, text=True)
+        assert rd.returncode == 0 and mp4.exists() and mp4.stat().st_size > 1000, rd
+        print(f"\nchain: {ex.stderr.strip()} | {m.group(0)} | {rd.stdout.strip()}")
+    finally:
+        eng.terminate()
+        eng.wait(10)
