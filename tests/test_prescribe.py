@@ -36,7 +36,8 @@ def test_a_prescribed_hinge_follows_a_table_and_reports_its_drive():
           "equations": [{"id": "a", "kind": "algebraic", "expr": "th_arm = -angle(arm~block)"}],
           "apply": [{"prescribe": "-table(\"lift\")", "on": "arm~block", "name": "tau_lift"}]}
     r = run(a, st)
-    assert r["status"] in ("ok", "failed_checks"), r.get("error")
+    # every check passes: the drive constraint is not a loop closure (it once failed loop_gap at "10 mm")
+    assert r["status"] == "ok", [(k["name"], k["status"], k["detail"]) for k in r["checks"] if k["status"] == "fail"]
     th = r["series"]["th_arm"]
     tau = r["series"]["tau_lift"]
     ts = th["t"]

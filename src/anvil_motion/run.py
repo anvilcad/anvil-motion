@@ -702,7 +702,10 @@ class Run:
         E0 = None
         e_lo, e_hi, ke_hi = math.inf, -math.inf, 0.0
         W_app = W_con = W_pas = 0.0
-        has_eq = m.neq > 0
+        # loop closures only: the drive constraints of prescribed seats are equalities too, and their
+        # tracking error (rad or m) was once reported as a 10 mm loop gap
+        loop_eqs = np.array(sorted({e for jm in b.joints.values() for e in jm.eq}), dtype=int)
+        has_eq = len(loop_eqs) > 0
         loop_gap = 0.0
         pen = 0.0
         pen_where = ""
@@ -881,7 +884,7 @@ class Run:
                 # monitors
                 if has_eq and d.nefc:  # vectorised: a Python loop over every row cost ~1 s per 100k steps
                     ne = d.nefc
-                    sel = d.efc_type[:ne] == _EQ
+                    sel = (d.efc_type[:ne] == _EQ) & np.isin(d.efc_id[:ne], loop_eqs)
                     if sel.any():
                         loop_gap = max(loop_gap, float(np.abs(d.efc_pos[:ne][sel]).max()))
                 pen_now = 0.0

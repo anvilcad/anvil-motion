@@ -111,7 +111,7 @@ def test_cli_help_example_is_a_working_hinge(tmp_path):
     import subprocess
     import sys
     from anvil_motion.cli import SPEC_HELP
-    txt = SPEC_HELP[SPEC_HELP.index('  {"instances"'):SPEC_HELP.index("\nFaces:")]
+    txt = SPEC_HELP[SPEC_HELP.index('  {"instances"'):SPEC_HELP.index("\nSeat ids")]
     f = tmp_path / "ex.json"
     f.write_text(json.dumps(json.loads(txt)))
     cli = [sys.executable, "-m", "anvil_motion.cli"]
@@ -119,5 +119,19 @@ def test_cli_help_example_is_a_working_hinge(tmp_path):
     assert seats.returncode == 0 and "arm~block" in seats.stdout and "hinge" in seats.stdout, seats
     run = subprocess.run(cli + ["run", str(f), "--study", "swing"], capture_output=True, text=True)
     assert run.returncode == 0 and "status ok" in run.stdout, run
+    # the prescribed-motion example, exactly as the help prints it (saved as arm.json)
+    import math
+    import re
+    arm = tmp_path / "arm.json"
+    arm.write_text(f.read_text())
+    lift = subprocess.run(cli + ["run", "arm.json", "--study", "lift"], capture_output=True, text=True, cwd=tmp_path)
+    assert lift.returncode == 0 and "status ok" in lift.stdout, lift
+    m = re.search(r"drive tau_lift: final ([-\d.eE]+) N\*m", lift.stdout)
+    hand = 0.01 * 9.80665 * 0.05 * math.cos(math.radians(30))
+    assert m and abs(float(m.group(1)) - hand) < 0.02 * hand, (lift.stdout, hand)
+    js = subprocess.run(cli + ["run", "arm.json", "--study", "lift", "--json", "--no-record"], capture_output=True,
+                        text=True, cwd=tmp_path)
+    th = json.loads(js.stdout)["series"]["th"]["v"]
+    assert abs(th[-1] - math.radians(30)) < 0.02 * math.radians(30), th[-1]  # "th follows the table to 30 deg"
     sug = subprocess.run(cli + ["suggest", str(f), "arm"], capture_output=True, text=True)
     assert sug.returncode == 0 and "arm turns in block's" in sug.stdout and "--apply N" in sug.stdout, sug

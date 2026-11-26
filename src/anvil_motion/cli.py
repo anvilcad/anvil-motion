@@ -44,7 +44,23 @@ A complete example (examples/servo-arm.json is a worked one; units are SI: m, kg
    "surfaces": [],
    "studies": [{"id": "swing", "kind": "motion", "time": {"end": "1 s"},
                 "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
-                "equations": [{"id": "a", "kind": "algebraic", "expr": "th = -angle(arm~block)"}]}]}
+                "equations": [{"id": "a", "kind": "algebraic", "expr": "th = -angle(arm~block)"}]},
+               {"id": "lift", "kind": "motion", "time": {"end": "1.2 s"},
+                "tables": [{"name": "path", "unit": "deg", "t": [0, 0.5, 0.7, 1.2], "v": [0, 0, 30, 30]}],
+                "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
+                "equations": [{"id": "a", "kind": "algebraic", "expr": "th = -angle(arm~block)"}],
+                "apply": [{"prescribe": "-table(\\"path\\")", "on": "arm~block", "name": "tau_lift"}]}]}
+
+Seat ids are the two parts sorted, joined by "~": angle(arm~block) is the block relative to the arm,
+so the arm's own angle is -angle(arm~block).
+
+Prescribed motion (choreography): {"prescribe": EXPR, "on": SEAT, "name": DRIVE} makes the seat follow
+EXPR (an angle or a length); "tables" give keyframes, read as table("name"). The drive it took is the
+series DRIVE. With the example above saved as arm.json:
+
+  anvil-motion run arm.json --study lift
+    -> th follows the table to 30 deg; "drive tau_lift: final 0.00425 N*m": the arm's weight moment
+       m g x cos(30 deg) = 0.01 kg * 9.80665 m/s^2 * 0.05 m * 0.866
 
 Faces: "plane" (origin, normal, u, extent) | "cylinder" (origin, axis, radius, axial_range, inner)
 | "sphere" (centre, radius, inner). Optional per part: "collision" {vertices, triangles} for contact.
@@ -222,6 +238,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {ch['status']:5s} {ch['name']}: {ch['detail']}")
         for n in res["notes"]:
             print("  note:", n)
+        for ap in (c.applies if c else []):
+            if ap.kind == "prescribe":
+                sr = res["series"].get(ap.to["name"])
+                if sr and sr["v"]:
+                    vv = sr["v"]
+                    kpk = max(range(len(vv)), key=lambda i: abs(vv[i]))
+                    print(f"  drive {ap.to['name']}: final {vv[-1]:.3g} {sr['unit']}, peak {vv[kpk]:.3g} {sr['unit']} "
+                          f"at t = {sr['t'][kpk]:.3f} s")
         if rec_dir:
             print(f"recorded: {rec_dir}")
             print(f"  video: anvil-motion render {rec_dir} --mp4 run.mp4 --speed 0.25")
