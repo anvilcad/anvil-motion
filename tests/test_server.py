@@ -175,3 +175,46 @@ def test_hello_says_what_this_motiond_ships():
     assert h["contract"] == CONTRACT_REV and h["features"] == sorted(FEATURES)
     assert {"prescribe", "run.render", "seat.clearance", "context", "tables.minjerk"} <= set(h["features"])
     assert h["commit"] is None or len(h["commit"]) >= 7
+
+
+def test_a_run_never_goes_silent_during_its_convergence_check(tmp_path):
+    """anvil's motion_run waits while frames or progress arrive for its run_id (eba9b8a) and gives up on a
+    stall. The time_convergence rerun used to send nothing, for about twice the main run's time."""
+    import time as _t
+    sp = json.loads((Path(__file__).resolve().parents[1] / "examples" / "servo-arm.json").read_text())
+    st = dict(sp["studies"][0])
+    st["id"] = "conv"
+    st["time"] = {"end": "60 s", "dt": "1 ms"}
+    st["checks"] = ["units", "energy_balance", "time_convergence"]
+    sp["studies"] = [st]
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps(sp))
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve
+    from anvil_motion.server import Service
+
+    async def main():
+        svc = Service(None, tmp_path / "runs")
+        port = free_port()
+        async with serve(svc.connection, "127.0.0.1", port, max_size=2 ** 28):
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2 ** 28, max_queue=None) as ws:
+                await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "assembly.load", "params": {"spec_file": str(f)}}))
+                await ws.recv()
+                await ws.send(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "run.start", "params": {"study": "conv", "realtime": False}}))
+                rid, seen = None, []
+                while True:
+                    m = json.loads(await asyncio.wait_for(ws.recv(), 120))
+                    if m.get("id") == 2:
+                        rid = m["result"]["run_id"]
+                        continue
+                    p = m.get("params") or {}
+                    if p.get("run_id") and (rid is None or p["run_id"] == rid):
+                        seen.append((_t.perf_counter(), m["method"], p.get("op"), p.get("phase")))
+                    if m.get("method") == "motion.done":
+                        return rid, seen
+    rid, seen = asyncio.run(main())
+    conv = [s for s in seen if s[2] == "time_convergence"]
+    gaps = [b[0] - a[0] for a, b in zip(seen, seen[1:])]
+    print(f"\n{len(seen)} notifications for {rid}; {len(conv)} from the convergence rerun; largest gap {max(gaps):.2f} s")
+    assert [c[3] for c in conv][0] == "start" and conv[-1][3] == "done" and len(conv) >= 3
+    assert max(gaps) < 3.0, max(gaps)

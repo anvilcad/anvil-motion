@@ -511,6 +511,33 @@ class Run:
         self._stop_reason = reason
         self._pause.set()
 
+    async def _check_progress(self, op: str, t_end: float):
+        """A notify for a check's rerun (time_convergence, exchange_convergence): it forwards the rerun's
+        frames as motion.progress {op, run_id: THIS run, phase: "progress", progress, t_sim}, at most once a
+        second. Without it a run went silent for the whole check (about twice the main run's time at
+        dt/2), and a client waiting on frames, as anvil's motion_run does since eba9b8a, saw a stall."""
+        if not self.notify:
+            return None
+        await self.notify("motion.progress", {"op": op, "run_id": self.run_id, "phase": "start",
+                                              "message": f"checking {op.replace('_', ' ')}: a rerun"})
+        last = [0.0]
+
+        async def fwd(method: str, params: dict) -> None:
+            if method != "motion.frame":
+                return
+            now = time.perf_counter()
+            if now - last[0] < 1.0:
+                return
+            last[0] = now
+            ts = float(params.get("t_sim", 0.0))
+            await self.notify("motion.progress", {"op": op, "run_id": self.run_id, "phase": "progress",
+                                                  "t_sim": ts, "progress": min(1.0, ts / t_end) if t_end else None})
+        return fwd
+
+    async def _check_done(self, op: str) -> None:
+        if self.notify:
+            await self.notify("motion.progress", {"op": op, "run_id": self.run_id, "phase": "done"})
+
     async def execute(self) -> dict:
         b = self.built
         m = b.model
@@ -1113,7 +1140,9 @@ class Run:
                                  RunOptions(realtime=False, dt=None if (c.grid and len(c.grid) > 1) else dt / 2,
                                             dt_scale=0.5, t_end=t_end, checks=False,
                                             exchange=(n_ex * dt if link and not one_way else None),
-                                            replay=list(self.input_log))).execute()
+                                            replay=list(self.input_log)),
+                                 await self._check_progress("time_convergence", t_end)).execute()
+                await self._check_done("time_convergence")
                 if fine.get("status") == "error":
                     checks.append({"name": "time_convergence", "status": "error",
                                    "detail": f"the dt/2 rerun failed: {(fine.get('error') or {}).get('message')}"})
@@ -1131,7 +1160,9 @@ class Run:
                 t0c = time.perf_counter()
                 lock = await Run(self.run_id + "-ex1", self.built, c, self.seats, self.surfaces,
                                  RunOptions(realtime=False, dt=dt, t_end=t_w, checks=False, exchange=dt,
-                                            replay=list(self.input_log))).execute()
+                                            replay=list(self.input_log)),
+                                 await self._check_progress("exchange_convergence", t_w)).execute()
+                await self._check_done("exchange_convergence")
                 if lock.get("status") == "error":
                     checks.append({"name": "exchange_convergence", "status": "error",
                                    "detail": f"the lockstep rerun failed: {(lock.get('error') or {}).get('message')}"})
