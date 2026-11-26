@@ -417,3 +417,34 @@ def test_bonded_faces_fix_two_parts():
     far = {**bond, "faces_b": ["nonexistent"]}
     w = load({"instances": [base, cuff], "surfaces": [], "bonds": [far]}).warnings
     assert any("do not touch flush; ignored" in x for x in w), w
+
+
+def test_drafted_faces_meet_flush_once_the_engine_reports_them_as_planes():
+    """f8/fillet (engine 05292b0): drafted straight-edged extrusions report their side faces as PLANES
+    (they were B-spline 'other'). Real geometry.faces output for trial2's pat_o2_lug_l from both engines:
+    two lugs placed face to face on a drafted side are a flush contact for motion after, and nothing
+    before (motion recognises only plane, cylinder and sphere faces)."""
+    import json as _json
+    from pathlib import Path as _P
+    from anvil_motion.engine import normalise_faces
+    from anvil_motion.seats import _plane_contact, world_faces
+    from anvil_motion.spatial import quat_to_mat
+    fx = _P(__file__).parent / "fixtures"
+    out = {}
+    for v in ("before", "after"):
+        faces = normalise_faces(_json.loads((fx / f"drafted-lug-faces-{v}.json").read_text()))
+        ref = "e2.side.0"  # a drafted side: 'other' before, 'plane' after (same ref on both engines)
+        after_face = next(f for f in normalise_faces(_json.loads((fx / "drafted-lug-faces-after.json").read_text()))
+                          if f["ref"] == ref)
+        # B: the lug turned 180 deg about that face's own x axis through its origin: the face maps onto
+        # itself with its normal reversed, i.e. the two lugs touch flush on it
+        o = np.asarray(after_face["origin"], float)
+        q = axis_angle_quat(after_face["u"], math.pi)
+        pos = o - quat_to_mat(q) @ o
+        A = world_faces("a", Pose([0, 0, 0]), faces)
+        B = world_faces("b", Pose(pos, q), faces)
+        fa = [f for f in A if f.ref == ref]
+        fb = [f for f in B if f.ref == ref]
+        out[v] = bool(fa and fb and _plane_contact(fa[0], fb[0]))
+    print(f"\ndrafted side e2.side.0 face to face: flush contact before {out['before']}, after {out['after']}")
+    assert out == {"before": False, "after": True}, out
