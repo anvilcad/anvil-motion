@@ -27,6 +27,7 @@ A complete example (examples/servo-arm.json is a worked one; units are SI: m, kg
   {"instances": [
      {"id": "block", "grounded": true, "pose": {"pos": [0, 0, 0], "quat": [1, 0, 0, 0]},
       "mass": 0.05, "com": [0, 0, 0], "inertia": [[1e-5,0,0],[0,1e-5,0],[0,0,1e-5]],
+      "collision": {"box": [0.04, 0.02, 0.04]},
       "faces": [{"ref": "bore", "type": "cylinder", "origin": [0,0,0], "axis": [0,1,0],
                  "radius": 0.0041, "axial_range": [-0.01, 0.01], "inner": true},
                 {"ref": "front", "type": "plane", "origin": [0,0.01,0], "normal": [0,1,0], "u": [1,0,0],
@@ -35,6 +36,7 @@ A complete example (examples/servo-arm.json is a worked one; units are SI: m, kg
                  "extent": [[-0.02,0.02],[-0.02,0.02]]}]},
      {"id": "arm", "pose": {"pos": [0, 0, 0], "quat": [1, 0, 0, 0]},
       "mass": 0.01, "com": [0.05, 0, 0], "inertia": [[1e-6,0,0],[0,2e-5,0],[0,0,2e-5]],
+      "collision": {"box": [0.1, 0.02, 0.01], "centre": [0.05, 0.021, 0]},
       "faces": [{"ref": "pin", "type": "cylinder", "origin": [0,0,0], "axis": [0,1,0],
                  "radius": 0.004, "axial_range": [-0.012, 0.011], "inner": false},
                 {"ref": "shoulder", "type": "plane", "origin": [0,0.01,0], "normal": [0,-1,0], "u": [1,0,0],
@@ -49,7 +51,14 @@ A complete example (examples/servo-arm.json is a worked one; units are SI: m, kg
                 "tables": [{"name": "path", "unit": "deg", "t": [0, 0.5, 0.7, 1.2], "v": [0, 0, 30, 30]}],
                 "quantities": [{"name": "th", "kind": "scalar", "unit": "rad"}],
                 "equations": [{"id": "a", "kind": "algebraic", "expr": "th = -angle(arm~block)"}],
-                "apply": [{"prescribe": "-table(\\"path\\")", "on": "arm~block", "name": "tau_lift"}]}]}
+                "apply": [{"prescribe": "-table(\\"path\\")", "on": "arm~block", "name": "tau_lift"}]},
+               {"id": "scene", "kind": "motion", "time": {"end": "1.2 s"},
+                "tables": [{"name": "path", "unit": "deg", "t": [0, 0.5, 0.7, 1.2], "v": [0, 0, 30, 30]}],
+                "apply": [{"prescribe": "-table(\\"path\\")", "on": "arm~block"}],
+                "context": [{"id": "table", "box": ["200 mm", "100 mm", "20 mm"], "pose": {"pos": [0, 0, "-70 mm"]}},
+                            {"id": "hand", "box": ["30 mm", "30 mm", "30 mm"], "color": [0.9, 0.75, 0.6],
+                             "keyframes": [{"t": 0, "pos": ["120 mm", 0, "60 mm"]},
+                                           {"t": 1.2, "pos": ["120 mm", 0, "20 mm"]}]}]}]}
 
 Seat ids are the two parts sorted, joined by "~": angle(arm~block) is the block relative to the arm,
 so the arm's own angle is -angle(arm~block).
@@ -61,6 +70,13 @@ series DRIVE. With the example above saved as arm.json:
   anvil-motion run arm.json --study lift
     -> th follows the table to 30 deg; "drive tau_lift: final 0.00425 N*m": the arm's weight moment
        m g x cos(30 deg) = 0.01 kg * 9.80665 m/s^2 * 0.05 m * 0.866
+
+Context bodies are scenery in a study's "context": a box, an STL ("stl": FILE, "unit": "mm") or a mesh,
+at a pose or moving through "keyframes"; they collide only with "collide": true. The render floor is
+auto (the lowest point reached), none, or a height in m:
+
+  anvil-motion run arm.json --study scene        -> recorded: RUN_DIR (the arm, the table, the hand)
+  anvil-motion render RUN_DIR --mp4 scene.mp4 --floor none --speed 0.5
 
 Faces: "plane" (origin, normal, u, extent) | "cylinder" (origin, axis, radius, axial_range, inner)
 | "sphere" (centre, radius, inner). Optional per part: "collision" {vertices, triangles} for contact.
@@ -119,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
     rd.add_argument("--speed", type=float, default=1.0, help="0.1 = ten times slower than real time")
     rd.add_argument("--gl", choices=("auto", "gpu", "cpu"), default="auto",
                     help="auto: the GPU unless a game is running (then software rendering)")
+    rd.add_argument("--floor", default="auto",
+                    help="auto (the lowest point any part reaches, over every frame) | none | a height in m")
     rd.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "render":
@@ -152,6 +170,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     from .assembly import load
     spec = json.loads(Path(a.spec).read_text())
+    if a.cmd == "run" and a.study:
+        from .context import ContextError, with_context
+        _p = Path(a.study)
+        _st = json.loads(_p.read_text()) if _p.exists() else next((s for s in spec.get("studies", []) if s["id"] == a.study), None)
+        try:
+            spec = with_context(spec, _st, Path(a.spec).resolve().parent)
+        except ContextError as e:
+            print(f"context: {e}", file=sys.stderr)
+            return 2
     if a.cmd == "run":
         # concave parts collide as their convex pieces; with their hull a part seated in a cut-out
         # starts inside it (exo-trial M26). Wait for the decompositions, as the service does.

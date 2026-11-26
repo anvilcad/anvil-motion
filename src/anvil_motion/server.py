@@ -168,6 +168,7 @@ class Service:
     async def assembly_load(self, spec: dict | None = None, spec_file: str | None = None, engine: str | None = None,
                             project: str | None = None, runs_dir: str | None = None) -> dict:
         sess = self.s
+        proj_path = None
         if spec_file:
             spec = json.loads(Path(spec_file).read_text())
             if runs_dir is None:
@@ -187,6 +188,9 @@ class Service:
         if spec is None:
             raise RpcError("validation", "no assembly: pass spec, spec_file or engine")
         sess.raw_spec = spec
+        # where relative paths in a study (a context body's STL) are read from
+        sess.base_dir = (Path(spec_file).resolve().parent if spec_file else
+                         Path(proj_path).resolve().parent if proj_path else getattr(sess, "base_dir", None))
         if self._spare is None:  # a warm run process before the first Play (cold: ~0.6 s)
             self._spare = self._spawn_child()
         spec, col_warnings = await self._collision(sess, spec)
@@ -349,7 +353,7 @@ class Service:
 
     async def run_render(self, run_id: str, mp4: str | None = None, frames_dir: str | None = None, fps: float = 30.0,
                          size: str = "1280x720", camera: str | None = None, speed: float = 1.0, gl: str = "auto",
-                         out: str | None = None) -> dict:
+                         out: str | None = None, floor: str | float = "auto") -> dict:
         """A recorded run as a video (trial2: videos were their top deliverable). Renders in its own process
         (memory capped at ANVIL_MOTION_RENDER_MB, default 1024) with motion.progress {op: "render"}. The mp4
         goes to <run dir>/video.mp4 unless `mp4` names a path."""
@@ -370,7 +374,7 @@ class Service:
             raise RpcError("validation", f"no recorded run {run_id!r} in this session (still computing, or not recorded)")
         out = Path(mp4) if mp4 else (d / "video.mp4" if not frames_dir else None)
         args = [_sys.executable, "-m", "anvil_motion.cli", "render", str(d), "--fps", str(fps), "--size", size,
-                "--speed", str(speed), "--gl", gl, "--json"]
+                "--speed", str(speed), "--gl", gl, "--floor", str(floor), "--json"]
         args += (["--mp4", str(out)] if out else []) + (["--out", frames_dir] if frames_dir else []) + \
                 (["--camera", camera] if camera else [])
         budget = float(os.environ.get("ANVIL_MOTION_RENDER_MB", "1024"))
@@ -629,6 +633,11 @@ class Service:
         c = self._compile(st, overrides) if st else None
         import time as _time
         run_id = f"r{_time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
+        from .context import ContextError, with_context
+        try:
+            spec_run = with_context(spec_run, st, getattr(sess, "base_dir", None))
+        except ContextError as e:
+            raise RpcError("validation", str(e)) from e
         built = await asyncio.to_thread(load, spec_run, model_opts)  # a run mutates the model (friction bounds, dt): own copy
 
         async def notify(method: str, params: dict) -> None:
@@ -902,8 +911,13 @@ class Service:
 
         async def notify(method: str, params: dict) -> None:
             await self.send(sess, method, params)
+        from .context import ContextError, with_context
         try:
-            sw = Sweep(sid, asm.spec, st, conditions or [], axes, mode, parallel or default_parallel(st), notify)
+            sw_spec = with_context(asm.spec, st, getattr(sess, "base_dir", None))
+        except ContextError as e:
+            raise RpcError("validation", str(e)) from e
+        try:
+            sw = Sweep(sid, sw_spec, st, conditions or [], axes, mode, parallel or default_parallel(st), notify)
         except ConditionError as e:
             raise RpcError("validation", str(e)) from e
         entry = {"sweep": sw, "session": sess, "result": None}

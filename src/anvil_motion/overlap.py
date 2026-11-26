@@ -84,6 +84,8 @@ def find_overlaps(insts: list[dict], poses: dict) -> list[dict]:
     """[{a, b, points, near_mm}] for each pair of parts sharing material deeper than DEPTH."""
     meshes = {}
     for i in insts:
+        if i.get("context") is not None:
+            continue  # scenery: a leg through the cuff is the study's business, not a modelling error
         m = _world(i, poses[i["id"]])
         if m is not None:
             meshes[i["id"]] = m

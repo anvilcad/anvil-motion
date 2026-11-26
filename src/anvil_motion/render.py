@@ -50,13 +50,14 @@ def choose_gl(mode: str = "auto") -> str:
     return "gpu"
 
 
-def _scene_xml(shapes: list[dict], size: tuple[int, int], floor_z: float, span: float) -> str:
+def _scene_xml(shapes: list[dict], size: tuple[int, int], floor_z: float | None, span: float) -> str:
     assets, bodies = [], []
     for k, s in enumerate(shapes):
-        r, g, b = s.get("color") or PALETTE[k % len(PALETTE)]
+        r, g, b = s.get("color") or ((0.72, 0.70, 0.66) if s.get("context") else PALETTE[k % len(PALETTE)])
+        alpha = 0.55 if s.get("context") else 1.0  # scenery reads as scenery
         assets.append(f'<mesh name="m{k}" vertex="{" ".join(f"{x:.6g}" for x in s["vertices"].ravel())}" '
                       f'face="{" ".join(str(int(i)) for i in s["triangles"].ravel())}"/>')
-        assets.append(f'<material name="c{k}" rgba="{r} {g} {b} 1" specular="0.3" shininess="0.4"/>')
+        assets.append(f'<material name="c{k}" rgba="{r} {g} {b} {alpha}" specular="0.3" shininess="0.4"/>')
         bodies.append(f'<body name="b{k}" mocap="true"><geom type="mesh" mesh="m{k}" material="c{k}" '
                       f'contype="0" conaffinity="0"/></body>')
     w, h = size
@@ -71,9 +72,9 @@ def _scene_xml(shapes: list[dict], size: tuple[int, int], floor_z: float, span: 
     {''.join(assets)}
   </asset>
   <worldbody>
-    <light pos="{span} {-span} {floor_z + 3 * span}" dir="-1 1 -3" diffuse="0.6 0.6 0.6" castshadow="true"/>
-    <light pos="{-span} {span} {floor_z + 2 * span}" dir="1 -1 -2" diffuse="0.25 0.25 0.25" castshadow="false"/>
-    <geom type="plane" pos="0 0 {floor_z}" size="{4 * span} {4 * span} 0.01" material="floor" contype="0" conaffinity="0"/>
+    <light pos="{span} {-span} {(floor_z or 0) + 3 * span}" dir="-1 1 -3" diffuse="0.6 0.6 0.6" castshadow="true"/>
+    <light pos="{-span} {span} {(floor_z or 0) + 2 * span}" dir="1 -1 -2" diffuse="0.25 0.25 0.25" castshadow="false"/>
+    {'' if floor_z is None else f'<geom type="plane" pos="0 0 {floor_z}" size="{4 * span} {4 * span} 0.01" material="floor" contype="0" conaffinity="0"/>'}
     {''.join(bodies)}
   </worldbody>
 </mujoco>"""
@@ -100,9 +101,30 @@ def _camera(lo, hi, spec: str | None):
     return centre, dist, az, el
 
 
+def _lowest_z(order: list[dict], P, T) -> float:
+    """The lowest point any part reaches over EVERY recorded frame (hull vertices, all frames): a floor
+    at a sampled minimum once let a swinging pack pass through it."""
+    from scipy.spatial import ConvexHull, QhullError
+    from .spatial import quat_to_mat
+    lo = np.inf
+    for j, s in enumerate(order):
+        v = s["vertices"]
+        try:
+            v = v[ConvexHull(v).vertices]
+        except (QhullError, ValueError):
+            pass
+        pos, q = P[:, 7 * j:7 * j + 3].astype(float), P[:, 7 * j + 3:7 * j + 7].astype(float)
+        w, x, y, z = q.T
+        # world z of each vertex: the third row of each frame's rotation matrix, plus the position
+        r20, r21, r22 = 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)
+        zs = np.outer(r20, v[:, 0]) + np.outer(r21, v[:, 1]) + np.outer(r22, v[:, 2]) + pos[:, 2:3]
+        lo = min(lo, float(zs.min()))
+    return lo
+
+
 def render_run(run_dir: Path, mp4: Path | None = None, frames_dir: Path | None = None, fps: float = 30.0,
                size: tuple[int, int] = (1280, 720), camera: str | None = None, speed: float = 1.0,
-               gl: str = "auto", progress=None) -> dict:
+               gl: str = "auto", progress=None, floor: str = "auto") -> dict:
     from .records import read_poses, read_shapes
     used = choose_gl(gl)
     import mujoco
@@ -113,8 +135,12 @@ def render_run(run_dir: Path, mp4: Path | None = None, frames_dir: Path | None =
         raise ValueError(f"{run_dir}: the run recorded no poses")
     by_id = {s["id"]: s for s in shapes}
     missing = [i for i in insts if i not in by_id]
-    if missing:
-        raise ValueError(f"{run_dir}: no shape recorded for {', '.join(missing)}")
+    keep = [j for j, i in enumerate(insts) if i in by_id]
+    if not keep:
+        raise ValueError(f"{run_dir}: no part has a recorded shape (no collision mesh in the spec)")
+    # parts without a mesh (a hand-written spec may give only faces) are left out, and the result says so
+    P = np.concatenate([P[:, 7 * j:7 * j + 7] for j in keep], axis=1)
+    insts = [insts[j] for j in keep]
     order = [by_id[i] for i in insts]
     # where the motion goes: every part's vertices at a few recorded poses
     from .spatial import quat_to_mat
@@ -127,7 +153,16 @@ def render_run(run_dir: Path, mp4: Path | None = None, frames_dir: Path | None =
     allp = np.concatenate(pts)
     lo, hi = allp.min(0), allp.max(0)
     span = float(np.linalg.norm(hi - lo)) or 0.1
-    m = mujoco.MjModel.from_xml_string(_scene_xml(order, size, float(lo[2]) - 1e-4, span))
+    if floor in (None, "auto"):
+        floor_z = _lowest_z(order, P, T) - 1e-4
+    elif floor == "none":
+        floor_z = None
+    else:
+        try:
+            floor_z = float(floor)
+        except ValueError as e:
+            raise ValueError(f"floor is auto, none or a height in m, not {floor!r}") from e
+    m = mujoco.MjModel.from_xml_string(_scene_xml(order, size, floor_z, span))
     d = mujoco.MjData(m)
     r = mujoco.Renderer(m, size[1], size[0])
     cam = mujoco.MjvCamera()
@@ -174,6 +209,7 @@ def render_run(run_dir: Path, mp4: Path | None = None, frames_dir: Path | None =
     return {"frames": n, "fps": fps, "size": list(size), "seconds_of_video": n / fps, "speed": speed, "gl": used,
             "wall_s": round(wall, 2), "ms_per_frame": round(1e3 * wall / n, 1),
             "mp4": str(mp4) if mp4 else None, "frames_dir": str(frames_dir) if frames_dir else None,
+            "floor_z": floor_z, "not_drawn": missing,
             "camera": {"lookat": [round(float(x), 4) for x in centre], "distance": round(float(cam.distance), 4),
                        "azimuth": cam.azimuth, "elevation": cam.elevation}}
 
@@ -183,7 +219,7 @@ def main_cli(a) -> int:
         print(f"\r  frame {i}/{n} ({100 * i / n:.0f} %)", end="", file=sys.stderr, flush=True)
     try:
         out = render_run(Path(a.run), Path(a.mp4) if a.mp4 else None, Path(a.out) if a.out else None, a.fps,
-                         tuple(int(x) for x in a.size.lower().split("x")), a.camera, a.speed, a.gl, prog)
+                         tuple(int(x) for x in a.size.lower().split("x")), a.camera, a.speed, a.gl, prog, a.floor)
     except (ValueError, RuntimeError, FileNotFoundError) as e:
         print(f"\nrender: {e}", file=sys.stderr)
         return 1

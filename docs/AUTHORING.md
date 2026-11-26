@@ -205,12 +205,31 @@ servo demo does), or attach a second part.
   hardware. Text sent at t = 0.001 s vanished; at 0.111 s it came back
   upper-cased from an echo sketch.
 
+## Choreography and scenery
+
+**Prescribed motion:** `{"prescribe": EXPR, "on": SEAT, "name": "tau_x"}` in `apply` makes the
+seat's freedom follow EXPR: an angle for a hinge, a length for a slider; a cylindrical seat goes by
+the expression's dimension. The drive it took (N*m or N, in the seat's sign) is the series `tau_x`,
+and `anvil-motion run` prints its final and peak values. A prescribed freedom gets no default
+friction: the drive covers everything.
+
+**Tables:** `"tables": [{"name": "path", "unit": "deg", "t": [0, 0.5, 0.7], "v": [0, 0, 30],
+"interp": "linear" | "step"}]`, read in any expression as `table("path")` at the step's time and
+held beyond the ends. There is no step() function: a table with "interp": "step" is one.
+
+**Context bodies** (scenery: a wearer's leg, a table): `"context": [{"id", "box" | "stl" (+"unit",
+default mm, as the engine exports) | "mesh", "pose", "keyframes"?: [{t, pos?, quat?}],
+"collide"?: false, "color"?}]`. They are never simulated, and they collide only when `collide` is
+true; a contact with one shows in seat_limits as a stop. They are recorded and rendered,
+translucent unless they have a colour.
+
 ## Videos of a run
 
 Every recorded run keeps its parts' shapes (shapes.bin), so it can be rendered later without the project:
 
 - CLI: `anvil-motion render RUN_DIR --mp4 swing.mp4 [--out frames/] [--fps 30] [--size 1280x720]
-  [--speed 0.1] [--camera iso|front|side|top|"az=135,el=-25,dist=0.4"] [--gl auto|gpu|cpu]`
+  [--speed 0.1] [--camera iso|front|side|top|"az=135,el=-25,dist=0.4"] [--gl auto|gpu|cpu]
+  [--floor auto|none|HEIGHT_M]` (auto: the lowest point any part reaches, over every frame)
 - RPC: `run.render {run_id, mp4?, frames_dir?, fps?, size?, camera?, speed?, gl?}`, with
   motion.progress {op: "render"}; the video goes to the run's directory as video.mp4 by default.
 

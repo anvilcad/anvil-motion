@@ -133,5 +133,24 @@ def test_cli_help_example_is_a_working_hinge(tmp_path):
                         text=True, cwd=tmp_path)
     th = json.loads(js.stdout)["series"]["th"]["v"]
     assert abs(th[-1] - math.radians(30)) < 0.02 * math.radians(30), th[-1]  # "th follows the table to 30 deg"
+    # context bodies + render floor, exactly as printed
+    scene = subprocess.run(cli + ["run", "arm.json", "--study", "scene"], capture_output=True, text=True, cwd=tmp_path)
+    rm = re.search(r"^recorded: (.+)$", scene.stdout, re.M)
+    assert scene.returncode == 0 and "status ok" in scene.stdout and rm, scene
+    from anvil_motion.records import read_poses, read_shapes
+    run_dir = Path(rm.group(1))
+    insts, P, T = read_poses(run_dir)
+    assert {"table", "hand"} <= set(insts) and {s_["id"] for s_ in read_shapes(run_dir) if s_.get("context")} == {"table", "hand"}
+    k = insts.index("hand")
+    assert abs(P[0, 7 * k + 2] - 0.06) < 1e-6 and abs(P[-1, 7 * k + 2] - 0.02) < 1e-3  # keyframes 60 mm -> 20 mm
+    import shutil as _sh
+    if _sh.which("ffmpeg"):
+        rd = subprocess.run(cli + ["render", str(run_dir), "--mp4", "scene.mp4", "--floor", "none", "--speed", "0.5",
+                                   "--size", "320x180", "--json"], capture_output=True, text=True, cwd=tmp_path)
+        if rd.returncode == 0:
+            out = json.loads(rd.stdout)
+            assert out["floor_z"] is None and (tmp_path / "scene.mp4").exists()
+        else:
+            assert "EGL" in rd.stderr, rd  # rendering itself needs a GL; skip it only for that
     sug = subprocess.run(cli + ["suggest", str(f), "arm"], capture_output=True, text=True)
     assert sug.returncode == 0 and "arm turns in block's" in sug.stdout and "--apply N" in sug.stdout, sug

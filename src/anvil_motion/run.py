@@ -556,6 +556,8 @@ class Run:
         # Default friction (Bogdan: "friction applies like normal"): Coulomb at every seat a
         # study does not brake itself, mu from the seat's surface conditions.
         own = {(a.on, (a.to or {}).get("dof")) for a in (c.applies if c else []) if a.kind in ("friction", "prescribe")}
+        from .context import pose_at
+        ctx_moving = [(cid, keys) for cid, keys in (getattr(b, "context", None) or {}).items() if len(keys) > 1]
         # Prescribed freedoms: switch on the joint's drive constraint (model.py adds one, off, per freedom)
         drives = {}  # apply index -> (eq id, qpos adr, sign, slot)
         for ai, a in enumerate(c.applies if c else []):
@@ -833,6 +835,10 @@ class Run:
                     mujoco.mj_energyPos(m, d)
                     mujoco.mj_energyVel(m, d)
                     E0 = float(d.energy[0] + d.energy[1])
+                for cid, keys in ctx_moving:
+                    p_, q_ = pose_at(keys, d.time)
+                    d.mocap_pos[m.body_mocapid[b.body_of[cid]]] = p_
+                    d.mocap_quat[m.body_mocapid[b.body_of[cid]]] = q_
                 v_old = d.qvel.copy()
                 mujoco.mj_step(m, d)
                 v_mid = 0.5 * (v_old + d.qvel)  # trapezoid over the step

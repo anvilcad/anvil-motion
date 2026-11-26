@@ -86,7 +86,9 @@ def _thrust_pairs(poses, faces, seats) -> tuple[list, list[str]]:
 
 def _contact_friction(insts, surfaces) -> tuple[dict, list[str]]:
     """Contact friction per instance from its faces' surface records (the highest dry value, or the
-    lowest lubricated one); none recorded: frictionless, and the notes say so."""
+    lowest lubricated one); none recorded: frictionless, and the notes say so. Scenery that does not
+    collide (a study's context bodies) needs none."""
+    insts = [i for i in insts if i.get("context") is None or i.get("collide")]
     from .surfaces import resolve
     by: dict[str, list] = {}
     for s in resolve(surfaces or []):
@@ -109,8 +111,20 @@ def _contact_friction(insts, surfaces) -> tuple[dict, list[str]]:
     return out, notes
 
 
+def expand_collision(insts: list[dict]) -> None:
+    """Shorthand for hand-written specs: "collision": {"box": [sx, sy, sz], "centre"?: [x, y, z]} (m,
+    the part's own frame) becomes its eight corners. Done in place, so a run's recorded shapes see it."""
+    for i in insts:
+        col = i.get("collision")
+        if isinstance(col, dict) and "box" in col and not col.get("vertices"):
+            hx, hy, hz = (float(v) / 2 for v in col["box"])
+            cx, cy, cz = (float(v) for v in col.get("centre", [0, 0, 0]))
+            col["vertices"] = [[cx + x, cy + y, cz + z] for x in (-hx, hx) for y in (-hy, hy) for z in (-hz, hz)]
+
+
 def load(spec: dict, options: dict | None = None) -> Assembly:
     insts = spec.get("instances") or []
+    expand_collision(insts)
     poses = {i["id"]: Pose.from_dict(i.get("pose")) for i in insts}
     faces = {i["id"]: i.get("faces") or [] for i in insts}
     grounded = [i["id"] for i in insts if i.get("grounded")] or ([insts[0]["id"]] if insts else [])

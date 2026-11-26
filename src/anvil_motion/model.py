@@ -73,6 +73,7 @@ class Built:
     free: list[str]  # instances with a free joint
     rest: dict[str, Pose]  # assembled world pose per instance
     warnings: list[str]
+    context: dict = field(default_factory=dict)  # context body id -> keyframes [(t, pos, quat)] (study "context")
 
     def joint_qadr(self, jid: str) -> list[tuple[int, int, int]]:
         """[(mj joint id, qpos adr, dof adr)] for an assembly joint."""
@@ -103,10 +104,12 @@ def build(asm: dict, options: dict | None = None) -> Built:
             raise AssemblyError(f"{w}: joins an instance to itself", where=w)
 
     rest = {k: Pose.from_dict(v.get("pose")) for k, v in insts.items()}
-    grounded = [k for k, v in insts.items() if v.get("grounded")]
-    if not grounded and insts:
+    # Context bodies (a study's "context": a wearer's leg, a table) are scenery: kinematic, never simulated
+    ctx_ids = [k for k, v in insts.items() if v.get("context") is not None]
+    grounded = [k for k, v in insts.items() if v.get("grounded") and k not in ctx_ids]
+    if not grounded and len(insts) > len(ctx_ids):
         # The first instance is grounded by default (the app's rule, too).
-        grounded = [next(iter(insts))]
+        grounded = [next(k for k in insts if k not in ctx_ids)]
         warnings.append(f"no instance grounded; grounding {grounded[0]}")
 
     # Spanning tree, breadth first from ground, so loops close as far from ground as possible.
@@ -126,7 +129,7 @@ def build(asm: dict, options: dict | None = None) -> Built:
             parent[v] = (u, j)
             tree.add(j["id"])
             q.append(v)
-    free = [k for k in insts if k not in parent]
+    free = [k for k in insts if k not in parent and k not in ctx_ids]
 
     spec = mujoco.MjSpec()
     spec.modelname = str(asm.get("name", "assembly"))
@@ -190,6 +193,9 @@ def build(asm: dict, options: dict | None = None) -> Built:
                 geom.condim = 1 if mu_c == 0.0 else 3
                 # Stiffer than MuJoCo's default 0.02 s: a 70 g ball landing at 3 m/s sank 2.3 mm with it.
                 geom.solref = np.array([max(CONTACT_TIMECONST, 2 * spec.option.timestep), 1.0])
+                if inst.get("context") is not None and not inst.get("collide"):
+                    geom.contype = 0  # scenery that collides only when the study asks
+                    geom.conaffinity = 0
         bodies[inst_id] = b
         return b
 
@@ -252,6 +258,9 @@ def build(asm: dict, options: dict | None = None) -> Built:
     for fid in free:
         b = add_body(fid, world, Pose())
         b.add_freejoint(name=f"{fid}__free")
+    for cid in ctx_ids:
+        b = add_body(cid, world, Pose())
+        b.mocap = True  # moved by its keyframes each step (run.py), never by forces
 
     # Loop closures.
     pending_eq: list[tuple[str, str]] = []
@@ -333,7 +342,8 @@ def build(asm: dict, options: dict | None = None) -> Built:
     for jid, name in pending_eq:
         jmaps[jid].eq.append(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EQUALITY, name))
     body_of = {k: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, k) for k in insts}
-    return Built(model, spec, body_of, jmaps, free, rest, warnings)
+    context = {cid: insts[cid]["context"] for cid in ctx_ids}
+    return Built(model, spec, body_of, jmaps, free, rest, warnings, context)
 
 
 def joint_sign(b: Built, jid: str) -> float:

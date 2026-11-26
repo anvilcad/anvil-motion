@@ -104,8 +104,10 @@ def read_poses(dirpath: Path):
 def write_shapes(dirpath: Path, instances: list[dict]) -> None:
     """shapes.bin: each part's mesh in its own frame, as the run saw it, so a render needs nothing else:
     [u32 header length][JSON header {format, instances: [{id, nv, nt, color?}]}][float32 xyz][int32 tri]."""
+    from .assembly import expand_collision
     from .overlap import _world  # mesh triangles from a tessellation, or the hull of a point cloud
     from .spatial import Pose
+    expand_collision(instances)
     rows, verts, tris = [], [], []
     for inst in instances:
         m = _world(inst, Pose())  # identity pose: the part's own frame
@@ -113,7 +115,8 @@ def write_shapes(dirpath: Path, instances: list[dict]) -> None:
             continue
         V, T = m
         rows.append({"id": inst["id"], "nv": int(len(V)), "nt": int(len(T)),
-                     **({"color": list(inst["color"])[:3]} if isinstance(inst.get("color"), (list, tuple)) else {})})
+                     **({"color": list(inst["color"])[:3]} if isinstance(inst.get("color"), (list, tuple)) else {}),
+                     **({"context": True} if inst.get("context") is not None else {})})
         verts.append(np.asarray(V, "<f4"))
         tris.append(np.asarray(T, "<i4"))
     if not rows:
