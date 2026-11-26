@@ -162,3 +162,16 @@ def test_cli_help_example_is_a_working_hinge(tmp_path):
             assert "EGL" in rd.stderr, rd  # rendering itself needs a GL; skip it only for that
     sug = subprocess.run(cli + ["suggest", str(f), "arm"], capture_output=True, text=True)
     assert sug.returncode == 0 and "arm turns in block's" in sug.stdout and "--apply N" in sug.stdout, sug
+
+
+def test_hello_says_what_this_motiond_ships():
+    """manager-18's rule: a client must tell "documented" from "shipped"; hello reports both."""
+    from anvil_motion.server import CONTRACT_REV, FEATURES, Service
+
+    async def main():
+        svc = Service(None, None)
+        return await svc.hello("test")
+    h = asyncio.run(main())
+    assert h["contract"] == CONTRACT_REV and h["features"] == sorted(FEATURES)
+    assert {"prescribe", "run.render", "seat.clearance", "context", "tables.minjerk"} <= set(h["features"])
+    assert h["commit"] is None or len(h["commit"]) >= 7

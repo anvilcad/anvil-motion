@@ -116,9 +116,13 @@ class Service:
 
     # ------------------------------------------------------------ assembly
     async def hello(self, client: str = "ui") -> dict:
+        """What this motiond implements, so a client (Ask, `anvil help`) can tell "documented" from "shipped"
+        (manager-18's contract-status rule): the CONTRACT.md revision it implements for its sections, and
+        the features it ships, including those ahead of the contract (FEATURES)."""
         self.s.client = client
         from anvil_lang import __version__ as lang_v  # type: ignore[attr-defined]
-        return {"version": __version__, "mujoco": mujoco.__version__, "anvil_lang": lang_v}
+        return {"version": __version__, "mujoco": mujoco.__version__, "anvil_lang": lang_v,
+                "contract": CONTRACT_REV, "features": sorted(FEATURES), "commit": _commit()}
 
     async def status(self) -> dict:
         """Is motiond busy? Active runs (live or computing ahead, with or without a client attached)
@@ -1144,6 +1148,30 @@ def load_poses(path: Path):
     """poses.bin -> (instances, poses float32 [n, 7*k], times float32 [n])."""
     from .records import read_poses
     return read_poses(path.parent)
+
+
+# The newest CONTRACT.md revision whose motion parts this motiond implements (r77 recorded runs, r78 stable
+# seat ids, r79 bonds and thread tags). Raise it in the commit that ships a newer motion section.
+CONTRACT_REV = "r79"
+# What this motiond ships, by name; a client checks a name here before presenting a feature as working.
+# Some are ahead of the contract (a CR is with anvil-f8): add a name in the commit that ships it.
+FEATURES = {
+    "seats.stable_ids", "seat.suggest", "seat.clearance", "bonds", "threads", "fasteners", "end_play",
+    "overlap_screen", "run.render", "render.captions", "render.floor", "prescribe", "tables",
+    "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
+    "runs.list", "runs.prune", "run.record_shapes", "motion.status.starting", "child_process_runs",
+}
+
+
+def _commit() -> str | None:
+    """The git commit motiond runs from (the ownbox checkout), when it can be read."""
+    try:
+        import subprocess as _sp
+        out = _sp.run(["git", "-C", str(Path(__file__).resolve().parents[2]), "rev-parse", "--short", "HEAD"],
+                      capture_output=True, text=True, timeout=3)
+        return out.stdout.strip() or None
+    except (OSError, _sp.TimeoutExpired):
+        return None
 
 
 def _condition_parameters(study: dict | None) -> list[dict]:
