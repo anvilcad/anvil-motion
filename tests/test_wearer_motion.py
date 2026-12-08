@@ -89,3 +89,25 @@ def test_sit_stand_vertical_force_is_within_the_bars_but_proves_little():
     r = play.grf_check(b, c)
     assert r["rms_bw"] < 0.10
     assert abs(r["peak_error"]) < 0.10
+
+
+def test_cmu_squat_reaches_hemmerichs_heels_up_depth():
+    """CMU 13_29's squats are heels-up (the ankles rise about 45 mm and the ankle plantarflexes). Hemmerich
+    et al. 2006: heels-up squat knee flexion 157 +- 6 deg (n = 30). The clip's peak (150 deg) lies within
+    2 SD of it."""
+    c = clips.load("cmu-13_29-squat")
+    knee = np.degrees(np.maximum(c.q[:, c.channels.index("knee_flex_r")], c.q[:, c.channels.index("knee_flex_l")]))
+    assert 157 - 2 * 6 <= knee.max() <= 157 + 2 * 6, knee.max()
+    assert "resold" in c.meta["licence"] and c.grf_bw is None
+
+
+def test_cmu_kneel_is_a_half_kneel_and_says_so():
+    """CMU's only kneel (23_03, subject B, comforting a seated person) peaks at about 125 deg of knee flexion,
+    not the 161 deg of a full kneel (PMC8961915): the full-depth test is a pose, not this clip."""
+    c = clips.load("cmu-23_03-kneel")
+    knee = np.degrees(np.maximum(c.q[:, c.channels.index("knee_flex_r")], c.q[:, c.channels.index("knee_flex_l")]))
+    assert 110 < knee.max() < 140
+    b = build(load("ansur2-male-p50"))
+    f = play.frames(b, c, ("knee_r", "knee_l"))
+    low = min(f["sites"]["knee_r"][:, 2].min(), f["sites"]["knee_l"][:, 2].min())
+    assert low < 0.10  # a knee goes down to the floor (its centre 66 mm up, measured)
