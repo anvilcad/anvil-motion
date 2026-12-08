@@ -729,6 +729,8 @@ class Service:
             try:
                 wload(prof)
                 wclips.load(wmotion["clip"])
+                if wmotion.get("blend_with"):
+                    wclips.load(wmotion["blend_with"])
             except (ProfileError, FileNotFoundError, KeyError, TypeError) as e:
                 raise RpcError("validation", f"wearer: {e}") from e
             spec_run = {**spec_run, "wearer": {**base_w, "profile": prof, "root": "driven", "motion": wmotion}}

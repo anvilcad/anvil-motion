@@ -183,8 +183,12 @@ def convert(part: str, seconds: float = 10.0) -> list[Path]:
         speed = round(float(np.nanmean(cv[a:b])), 1)
         a0 = a + 300  # skip 3 s after the speed change
         sl = slice(a0, min(b, a0 + int(seconds * 100)))
+        # Right heel strikes inside the window, as clip times (s): what blending phase-aligns on.
+        rhs = np.asarray(z["events__RHS"]).ravel()
+        rhs = (rhs - 1 - sl.start)  # MATLAB frames are 1-based
+        rhs = rhs[(rhs >= 0) & (rhs < sl.stop - sl.start)] / 100.0
         out.append(_save(part, sub, r, sl, f"reznick-{part}-walk-{str(speed).replace('.', 'x')}", "walk", F,
-                         {"speed_mps": speed}))
+                         {"speed_mps": speed, "events": {"RHS": [round(float(x), 3) for x in rhs]}}))
     return out
 
 

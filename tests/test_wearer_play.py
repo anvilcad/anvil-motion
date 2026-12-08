@@ -56,7 +56,7 @@ def test_energy_balance_covers_the_suit_not_the_clip(walk12):
 def test_speed_follows_a_study_control():
     _a, r = play(2.0, speed="control:speed", loop=False)
     t_clip = np.array(r["series"]["wearer.clip_t"]["v"])
-    assert (t_clip[-1] - t_clip[0]) == pytest.approx(0.5 * 2.0, abs=0.01)
+    assert (t_clip[-1] - t_clip[0]) == pytest.approx(0.5 * 2.0, abs=0.01)  # constant control: no filter lag
 
 
 def test_playing_a_clip_needs_a_driven_root():
@@ -65,3 +65,43 @@ def test_playing_a_clip_needs_a_driven_root():
     c = compile_study({"id": "w", "kind": "motion", "time": {"end": "0.1 s", "dt": "1 ms"}}, a.seat_map, a.instance_ids)
     with pytest.raises(RunError, match="driven"):
         asyncio.run(Run("w", a.built, c, a.seats, [], RunOptions(realtime=False), faces=a.faces).execute())
+
+
+def test_blend_two_speeds_by_gait_phase():
+    """0.8 and 1.2 m/s walks of one subject, mixed half and half: the cadence lands between theirs (stride
+    1.32 and 1.16 s measured from their heel strikes), and nothing kicks: the feet are at the same point of
+    their stride in both clips."""
+    a, r = play(8.0, clip="reznick-AB01-walk-0x8", blend_with="reznick-AB01-walk-1x2", blend="control:speed")
+    # the speed control's default is 0.5, used here as the blend (and speed stays 1)
+    assert r["status"] == "ok", [(k["name"], k["detail"]) for k in r["checks"] if k["status"] == "fail"]
+    bw = a.built.wearer.mass * G
+    sz = np.array(r["series"]["wearer.support_force_z"]["v"])
+    assert sz.max() < 1.6 * bw and sz.min() > 0.5 * bw
+    knee = np.array(r["series"]["wearer.moment:knee_flex_r"]["v"])
+    assert np.abs(knee).max() < 60
+
+
+def test_blend_refuses_clips_of_different_tasks():
+    from anvil_motion.run import RunError
+    with pytest.raises(RunError, match="one task"):
+        play(0.2, blend_with="reznick-AB01-stairs25-up-1", blend=0.5)
+
+
+def test_moving_the_blend_live_does_not_kick():
+    """The blend control jumped from 0 to 1 mid-walk (a stick slammed over): the pose follows with a 0.3 s lag,
+    so the support stays physiological. Driven directly, step by step, as run.py does."""
+    import mujoco
+
+    from anvil_motion.wearer_drive import WearerDriver
+    a = load({"instances": [], "surfaces": [], "wearer": {"profile": "ansur2-male-p50", "root": "driven"}})
+    m = a.built.model
+    m.opt.timestep = 1e-3
+    d = mujoco.MjData(m)
+    w = WearerDriver(a.built, m, d, {"clip": "reznick-AB01-walk-0x8", "blend_with": CLIP, "blend": "control:b"}, 1e-3)
+    sup = []
+    for i in range(4000):
+        w.before_step({"b": 0.0 if i < 2000 else 1.0})
+        mujoco.mj_step(m, d)
+        sup.append(w.after_step()[-2])
+    bw = a.built.wearer.mass * G
+    assert max(sup) < 1.6 * bw and min(sup) > 0.5 * bw, (max(sup) / bw, min(sup) / bw)

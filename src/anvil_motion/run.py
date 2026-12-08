@@ -614,9 +614,8 @@ class Run:
             from .wearer_drive import WearerDriver
             try:
                 wdrv = WearerDriver(b, m, d, b.wearer_cfg["motion"], dt)
-            except (FileNotFoundError, KeyError) as e:
+            except (FileNotFoundError, KeyError, ValueError) as e:
                 raise RunError(f"wearer motion: {e}", "validation") from e
-            wdrv.init_state()
             notes.append(f"wearer: {b.wearer.profile.id} plays {wdrv.clip.id} ({wdrv.clip.meta['licence']}), "
                          f"speed {wdrv.speed_cfg}, {'looping' if wdrv.loop else 'once'}; the body is kinematic: "
                          "its joints follow the clip exactly and their drive torques are the effort it takes")

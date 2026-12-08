@@ -77,8 +77,96 @@ class WearerDriver:
             k = lo + int(np.argmin(np.linalg.norm(q[lo:hi] - q[k0], axis=1)))
             self.t_end_clip = float(self.clip.t[k])
         self.wraps = 0
+        self.blend_cfg = cfg.get("blend", 0.0)
+        self.B = None
+        if cfg.get("blend_with"):
+            self._setup_blend(cfg["blend_with"])
+        self.x_travel = 0.0
+        self.w_s = None
+        self.s_s = None
+        self._inited = False
         self.names = ([f"wearer.moment:{n}" for n, *_ in self.joints if not n.startswith("root_")]
                       + ["wearer.support_force", "wearer.support_force_z", "wearer.clip_t"])
+
+    # -------------------------------------------------------------- blending two clips by gait phase
+    PHASE_BLEND = 0.25  # cycles: the crossfade after a phase wrap
+    BLEND_TAU = 0.3  # s: a moved blend control is followed this smoothly (a step in it would jump the pose)
+
+    def _setup_blend(self, other: str) -> None:
+        """Blend with a second clip of the same task, aligned by gait phase (right heel strikes): the clock
+        runs in cycles, the cadence follows the mix, and at any blend the two feet are at the same point of
+        their stride. 0 = this clip, 1 = the other."""
+        B = C.load(other)
+        A = self.clip
+        if A.meta["task"] != B.meta["task"]:
+            raise ValueError(f"blend: {A.id} is {A.meta['task']} and {B.id} is {B.meta['task']}; blend clips of one task")
+        ea, eb = (A.meta.get("events") or {}).get("RHS"), (B.meta.get("events") or {}).get("RHS")
+        if not ea or not eb:
+            raise ValueError(f"blend: {A.id if not ea else B.id} has no heel-strike events to align on")
+        if A.channels != B.channels:
+            raise ValueError("blend: the two clips carry different joints")
+        sA, sB = self._sr, self._sa
+        self._spline_for = {}
+        self._spline_for["A"] = (sA, sB)
+        self.clip = B
+        self._spline()
+        self._spline_for["B"] = (self._sr, self._sa)
+        self.clip = A
+        self._sr, self._sa = sA, sB
+
+        def usable(e, clip):
+            e = np.asarray(e, float)
+            return e[(e >= float(clip.t[0]) + self.EDGE) & (e <= float(clip.t[-1]) - self.EDGE)]
+        self.EA, self.EB = usable(ea, A), usable(eb, B)
+        K = min(len(self.EA), len(self.EB)) - 1  # whole cycles in both
+        self.K = K - 1  # one cycle kept beyond the loop for its crossfade
+        if self.K < 1:
+            raise ValueError("blend: fewer than three whole gait cycles in one of the clips")
+        self.B = B
+        self.va = float(A.meta.get("speed_mps", 0.0))
+        self.vb = float(B.meta.get("speed_mps", 0.0))
+        self.tc = 0.0  # in phase mode, the clock is in cycles from the first usable heel strike
+
+    def _blend_target(self, ctrl: dict) -> float:
+        b = self.blend_cfg
+        if isinstance(b, str) and b.startswith("control:"):
+            b = ctrl.get(b.split(":", 1)[1], 0.0)
+        return float(min(max(float(b), 0.0), 1.0))
+
+    def _blend_w(self, ctrl: dict) -> float:
+        """The blend actually used: the control, followed by a critically damped second-order filter (BLEND_TAU)."""
+        target = self._blend_target(ctrl)
+        if self.w_s is None:
+            self.w_s, self.w_v = target, 0.0
+        else:
+            # Critically damped, second order: w and its rate are continuous. A first-order lag still jumped
+            # the rate when the control moved, and the root offset between the clips (a few cm) then gave a
+            # one-step support spike of -1.5 body weights.
+            om = 2.0 / self.BLEND_TAU
+            acc = om * om * (target - self.w_s) - 2 * om * self.w_v
+            self.w_v += acc * self.dt
+            self.w_s += self.w_v * self.dt
+        return min(max(self.w_s, 0.0), 1.0)
+
+    def _phase_targets(self, phi: float, w: float) -> tuple[np.ndarray, np.ndarray]:
+        def at(phi_):
+            tA = float(np.interp(phi_, np.arange(len(self.EA)), self.EA))
+            tB = float(np.interp(phi_, np.arange(len(self.EB)), self.EB))
+            rA, aA = self._spline_for["A"][0](tA), self._spline_for["A"][1](tA)
+            rB, aB = self._spline_for["B"][0](tB), self._spline_for["B"][1](tB)
+            return (1 - w) * rA + w * rB, (1 - w) * aA + w * aB
+        pw = phi % self.K
+        r, a = at(pw)
+        if phi >= self.K and pw < self.PHASE_BLEND:
+            r2, a2 = at(pw + self.K)
+            u = 0.5 - 0.5 * np.cos(np.pi * pw / self.PHASE_BLEND)
+            r, a = (1 - u) * r2 + u * r, (1 - u) * a2 + u * a
+        return r, a
+
+    def _cycle_rate(self, phi: float, w: float) -> float:
+        i = int(phi % self.K)
+        Ta, Tb = self.EA[i + 1] - self.EA[i], self.EB[i + 1] - self.EB[i]
+        return (1 - w) / Ta + w / Tb
 
     # -------------------------------------------------------------- the clip
     def _spline(self) -> None:
@@ -108,7 +196,17 @@ class WearerDriver:
             return min(tc, self.t_end_clip)
         return self.t_lo + (tc - self.t_lo) % (self.t_end_clip - self.t_lo)
 
-    def targets(self, tc: float) -> dict:
+    def targets(self, tc: float, w: float = 0.0) -> dict:
+        if self.B is not None:
+            r, a = self._phase_targets(tc, w)
+            r = r.copy()
+            r[0] += self.x_travel
+            r[:3] -= self.p_stand
+            out = dict(zip(ROOT, r))
+            for n, *_ in self.joints:
+                if not n.startswith("root_"):
+                    out[n] = a[self.chan[n]] if n in self.chan else 0.0
+            return out
         tw = self._wrap(tc)
         r, a = self._sample(tw)
         if self.loop and tc >= self.t_end_clip and tw - self.t_lo < self.BLEND:
@@ -128,16 +226,31 @@ class WearerDriver:
         return out
 
     def speed(self, ctrl: dict) -> float:
+        """The playback speed: a number, or a control followed by the same critically damped filter as the
+        blend (a step in speed is a step in every joint's velocity)."""
         s = self.speed_cfg
-        if isinstance(s, str) and s.startswith("control:"):
-            return float(ctrl.get(s.split(":", 1)[1], 1.0))
-        return float(s)
+        if not (isinstance(s, str) and s.startswith("control:")):
+            return float(s)
+        target = float(ctrl.get(s.split(":", 1)[1], 1.0))
+        if self.s_s is None:
+            self.s_s, self.s_v = target, 0.0
+        else:
+            om = 2.0 / self.BLEND_TAU
+            self.s_v += (om * om * (target - self.s_s) - 2 * om * self.s_v) * self.dt
+            self.s_s += self.s_v * self.dt
+        return max(self.s_s, 0.0)
 
-    def init_state(self) -> None:
+    def init_state(self, ctrl: dict | None = None) -> None:
         """Start on the clip's first played frame, moving with it, so nothing kicks at t = 0."""
         m, d = self.m, self.d
         h = 1e-3
-        t0, t1 = self.targets(self.tc), self.targets(self.tc + h)
+        self._inited = True
+        if self.B is not None:
+            w = self._blend_w(ctrl or {})
+            t0 = self.targets(self.tc, w)
+            t1 = self.targets(self.tc + h * self._cycle_rate(self.tc, w), w)
+        else:
+            t0, t1 = self.targets(self.tc), self.targets(self.tc + h)
         for n, qa, da, _e in self.joints:
             d.qpos[qa], d.qvel[da] = t0[n], (t1[n] - t0[n]) / h
         for sa, sd, ma, md, c in self.coupled:
@@ -148,16 +261,30 @@ class WearerDriver:
     # -------------------------------------------------------------- per step
     def before_step(self, ctrl: dict) -> None:
         m, d, dt = self.m, self.d, self.dt
-        tn = self.tc + self.speed(ctrl) * dt
-        tgt = self.targets(tn)
+        if not self._inited:  # the study's controls are known only once the run loop starts
+            self.init_state(ctrl)
+        if self.B is not None:
+            w = self._blend_w(ctrl)
+            sp = self.speed(ctrl)
+            tn = self.tc + sp * dt * self._cycle_rate(self.tc, w)
+            if self.travel:
+                self.x_travel += sp * dt * ((1 - w) * self.va + w * self.vb)
+            tgt = self.targets(tn, w)
+            if int(tn // self.K) > int(self.tc // self.K):
+                self.wraps += 1
+            self.tc = tn
+        else:
+            tn = self.tc + self.speed(ctrl) * dt
+            tgt = self.targets(tn)
         for n, qa, da, eid in self.joints:
             q_n, v_n = float(d.qpos[qa]), float(d.qvel[da])
             a_des = (tgt[n] - q_n) / dt ** 2 - v_n / dt
             k_, b_ = -float(m.eq_solref[eid, 0]), -float(m.eq_solref[eid, 1])
             m.eq_data[eid, 0] = q_n + (a_des + b_ * v_n) / k_
-        if self.loop and self._wrap(tn) < self._wrap(self.tc):
-            self.wraps += 1
-        self.tc = tn
+        if self.B is None:
+            if self.loop and self._wrap(tn) < self._wrap(self.tc):
+                self.wraps += 1
+            self.tc = tn
 
     def after_step(self) -> list[float]:
         d = self.d
@@ -170,5 +297,7 @@ class WearerDriver:
             force[n] = float(f[rows].sum()) if rows.any() else 0.0
         out = [force[n] for n, *_ in self.joints if not n.startswith("root_")]
         sup = np.array([force["root_x"], force["root_y"], force["root_z"]])
-        out += [float(np.linalg.norm(sup)), float(sup[2]), self._wrap(self.tc)]
+        clip_t = (float(np.interp(self.tc % self.K, np.arange(len(self.EA)), self.EA)) if self.B is not None
+                  else self._wrap(self.tc))
+        out += [float(np.linalg.norm(sup)), float(sup[2]), clip_t]
         return out
