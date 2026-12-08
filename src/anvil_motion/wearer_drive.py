@@ -71,6 +71,7 @@ class WearerDriver:
         self._da = np.array([j[2] for j in self.joints], int)
         self._eid = np.array([j[3] for j in self.joints], int)
         self._is_root = np.array([n.startswith("root_") for n, *_ in self.joints])
+        self._names_list = [n for n, *_ in self.joints]
         self._chan_idx = np.array([self.chan.get(n, -1) for n, *_ in self.joints], int)
         # what a joint the clip does not carry holds: the body's rest pose (arms clear of the hips), else 0
         self._rest = np.array([(body.rest or {}).get(n, 0.0) for n, *_ in self.joints])
@@ -106,6 +107,17 @@ class WearerDriver:
         self._inited = False
         self.names = ([f"wearer.moment:{n}" for n, *_ in self.joints if not n.startswith("root_")]
                       + ["wearer.support_force", "wearer.support_force_z", "wearer.clip_t"])
+        self.suit = None
+        if getattr(built, "suit", None):
+            from .suit_run import SuitDriver
+            qadr = {j.name: int(m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, W.name(j.name))])
+                    for j in body.joints}
+            self.suit = SuitDriver(built, m, d, dt, qadr)
+            self.names += self.suit.names
+        self.units = {n: ("N*m" if n.startswith("wearer.moment:") else "s" if n == "wearer.clip_t" else "N")
+                      for n in self.names}
+        if self.suit is not None:
+            self.units.update(self.suit.units)
 
     # -------------------------------------------------------------- blending two clips by gait phase
     PHASE_BLEND = 0.25  # cycles: the crossfade after a phase wrap
@@ -300,14 +312,24 @@ class WearerDriver:
         h = 1e-3
         self._inited = True
         if self.clip is None:
-            q = d.qpos[self._qa].copy()
-            k = self.n_root
-            untouched = np.abs(q[k:]) < 1e-12  # still at the built pose: start from the rest pose
-            q[k:] = np.where(untouched, self._rest[k:], q[k:])
-            d.qpos[self._qa] = q
-            mujoco.mj_forward(m, d)
-            self.hold = q
+            self._init_hold(m, d)
+            if self.suit is not None:
+                self.suit.init_state()
             return
+        self._init_clip(ctrl, m, d, h)
+        if self.suit is not None:
+            self.suit.init_state()
+
+    def _init_hold(self, m, d) -> None:
+        q = d.qpos[self._qa].copy()
+        k = self.n_root
+        untouched = np.abs(q[k:]) < 1e-12  # still at the built pose: start from the rest pose
+        q[k:] = np.where(untouched, self._rest[k:], q[k:])
+        d.qpos[self._qa] = q
+        mujoco.mj_forward(m, d)
+        self.hold = q
+
+    def _init_clip(self, ctrl, m, d, h) -> None:
         if self.B is not None:
             w = self._blend_w(ctrl or {})
             t0 = self.targets(self.tc, w)
@@ -342,6 +364,8 @@ class WearerDriver:
             tn = self.tc + self.speed(ctrl) * dt
             tgt = self.targets(tn)
         tv = tgt
+        if self.suit is not None:
+            self.suit.before_step(dict(zip(self._names_list, tv)))
         q_n, v_n = d.qpos[self._qa], d.qvel[self._da]
         a_des = (tv - q_n) / dt ** 2 - v_n / dt
         k_, b_ = -m.eq_solref[self._eid, 0], -m.eq_solref[self._eid, 1]
@@ -362,4 +386,6 @@ class WearerDriver:
         clip_t = (float(np.interp(self.tc % self.K, np.arange(len(self.EA)), self.EA)) if self.B is not None
                   else self._wrap(self.tc) if self.clip else 0.0)
         out += [float(np.linalg.norm(sup)), float(sup[2]), clip_t]
+        if self.suit is not None:
+            out += self.suit.after_step()
         return out

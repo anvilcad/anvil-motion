@@ -172,3 +172,31 @@ def test_frames_carry_the_wearer_values():
     v = frames[-1]["values"]
     assert {"wearer.moment:knee_flex_r", "wearer.moment:knee_flex_l", "wearer.clip_t"} <= set(v)
     assert "wearer.moment:hip_flex_r" not in v
+
+
+TRIAL2_STL = "/home/bodas/data/trial2/mech/cad/stl/"
+
+
+def _suit(stiffness="high"):
+    return {"origin": "kjc_l", "parts": [
+        {"id": "cuff", "stl": TRIAL2_STL + "o2_cuff.stl", "carrier": "bushing:thigh_l", "mass": 1.145,
+         "mass_source": "trial2 REPORT.md section 2", "stiffness": stiffness},
+        {"id": "pack", "stl": [TRIAL2_STL + "o2_greave_u.stl", TRIAL2_STL + "o2_greave_l.stl", TRIAL2_STL + "rear.stl"],
+         "carrier": "pin:cuff", "follow": "knee_flex_l"}]}
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(TRIAL2_STL), reason="trial2's STLs are not on this machine")
+def test_a_standing_wearer_holds_the_suits_weight_in_the_cuff():
+    """Standing still, the bushing settles to the suit's weight (cuff 1.145 kg declared + pack 1.493 kg from A356
+    density x mesh volume), the pin sits on the knee, and the cuff sags by about weight / Kz."""
+    a = load({"instances": [], "surfaces": [], "wearer": {"profile": "ansur2-male-p50", "suit": _suit()}})
+    c = compile_study({"id": "s", "kind": "motion", "time": {"end": "2 s", "dt": "1 ms"}}, a.seat_map, a.instance_ids)
+    r = asyncio.run(Run("s", a.built, c, a.seats, [], RunOptions(realtime=False), faces=a.faces).execute())
+    S = r["series"]
+    mass = sum(p["mass"] for p in a.built.suit["parts"].values())
+    assert S["wearer.cuff_force"]["unit"] == "N"
+    assert S["wearer.cuff_force"]["v"][-1] == pytest.approx(mass * G, rel=0.02)
+    # standing, the only misalignment is the cuff's sag on its bushing: 2.4 mm down (weight / Kz) plus a small
+    # pitch from the pack's moment, 4.1 mm at the shin point (measured)
+    assert S["wearer.misalign:pack"]["v"][-1] < 0.006
+    assert any("Sun, Bacek" in n for n in r["notes"])

@@ -76,6 +76,7 @@ class Built:
     context: dict = field(default_factory=dict)  # context body id -> keyframes [(t, pos, quat)] (study "context")
     wearer: Any = None  # wearer.BodyDef when the assembly carries a wearer (CR-motion-4)
     wearer_cfg: dict = field(default_factory=dict)  # the assembly's "wearer" block (profile, root, motion)
+    suit: Any = None  # suit_model.add_to_spec's info when the wearer wears a suit (CR-motion-4 M3)
 
     def joint_qadr(self, jid: str) -> list[tuple[int, int, int]]:
         """[(mj joint id, qpos adr, dof adr)] for an assembly joint."""
@@ -330,6 +331,7 @@ def build(asm: dict, options: dict | None = None) -> Built:
 
     # The wearer (CR-motion-4): a body built from a profile, under the world, never an instance.
     wearer = None
+    suit_info = None
     if asm.get("wearer"):
         from .wearer import build as wbuild, load as wload
         from .wearer import mj as wmj
@@ -340,6 +342,12 @@ def build(asm: dict, options: dict | None = None) -> Built:
             raise AssemblyError(f"wearer: {e}", where="wearer") from e
         wmj.add_to_spec(spec, wdef, root=wcfg.get("root", "fixed"), offset=wcfg.get("offset", (0, 0, 0)))
         wearer = wdef
+        if wcfg.get("suit"):
+            from .suit_model import SuitError, add_to_spec as suit_add
+            try:
+                suit_info = suit_add(spec, wdef, wcfg["suit"])
+            except (SuitError, KeyError, ValueError) as e:
+                raise AssemblyError(f"wearer suit: {e}", where="wearer.suit") from e
 
     # Loop closures stiff: MuJoCo's default solref (0.02 s) let a four-bar's loop open
     # 12 mm and its rocker drift 0.7 deg; 2*timestep (the stable minimum) gives 0.07 mm
@@ -366,7 +374,10 @@ def build(asm: dict, options: dict | None = None) -> Built:
             jn = wmj.name(wj.name)
             jmaps[jn] = JointMap(jn, wj.kind, [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, jn)],
                                  child=wmj.name(wj.segment))
-    return Built(model, spec, body_of, jmaps, free, rest, warnings, context, wearer, dict(asm.get("wearer") or {}))
+        for pid in (suit_info or {}).get("parts", {}):
+            body_of[f"suit.{pid}"] = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"suit.{pid}")
+    return Built(model, spec, body_of, jmaps, free, rest, warnings, context, wearer, dict(asm.get("wearer") or {}),
+                 suit_info)
 
 
 def joint_sign(b: Built, jid: str) -> float:

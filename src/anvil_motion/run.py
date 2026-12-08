@@ -663,6 +663,8 @@ class Run:
             else:
                 notes.append(f"wearer: {b.wearer.profile.id} holds its pose (no clip); a pull while paused moves it")
         self._wdrv = wdrv
+        if wdrv is not None and wdrv.suit is not None:
+            notes.extend(wdrv.suit.notes)
         w_stream: set = set()
         if wdrv is not None:
             import fnmatch
@@ -1155,9 +1157,14 @@ class Run:
         sim_t = d.time
         rtf_busy = sim_t / busy if busy > 0 else float("inf")
         checks = [
-            {"name": "energy_balance", "status": "pass" if abs(resid) <= 0.01 * scale else "fail",
+            {"name": "energy_balance",
+             "status": ("info" if (wdrv is not None and wdrv.suit is not None and wdrv.suit.pins) else
+                        "pass" if abs(resid) <= 0.01 * scale else "fail"),
              "detail": f"dE {dE:.6g} J vs work {W_app + W_con + W_pas:.6g} J (applied {W_app:.6g}, constraints and "
-                       f"friction {W_con:.6g}, passive {W_pas:.6g}); residual {100 * abs(resid) / scale:.3f} % of the largest energy term"},
+                       f"friction {W_con:.6g}, passive {W_pas:.6g}); residual {100 * abs(resid) / scale:.3f} % of the largest energy term"
+                       + ("; not judged: a suit part is driven like the body (its pin follows the knee), and a driven "
+                          "freedom's work is not resolved step by step" if (wdrv is not None and wdrv.suit is not None
+                                                                             and wdrv.suit.pins) else "")},
             {"name": "loop_gap", "status": "pass" if loop_gap <= 1e-4 else "fail",
              "detail": f"largest closure gap {loop_gap * 1e3:.4f} mm (limit 0.1 mm)"},
             {"name": "penetration", "status": "pass" if sustained <= 5e-4 else "fail",
@@ -1195,7 +1202,7 @@ class Run:
             W_ = np.asarray(w_rec)
             tw = rec_t[: len(W_)]
             for k, name in enumerate(wdrv.names):
-                unit = "N*m" if ":" in name and "moment" in name else ("N" if name.endswith("force") else "s")
+                unit = wdrv.units.get(name, "")
                 series[name] = {"unit": unit, "t": tw[::keep].tolist(), "v": W_[::keep, k].tolist()}
         drives = []
         if c and arr.size:

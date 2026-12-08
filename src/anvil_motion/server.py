@@ -743,7 +743,9 @@ class Service:
                     wclips.load(wmotion["blend_with"])
             except (ProfileError, FileNotFoundError, KeyError, TypeError) as e:
                 raise RpcError("validation", f"wearer: {e}") from e
-            spec_run = {**spec_run, "wearer": {**base_w, "profile": prof, "root": "driven", "motion": wmotion}}
+            suit_cfg = (st.get("wearer") or {}).get("suit") or base_w.get("suit")
+            spec_run = {**spec_run, "wearer": {**base_w, "profile": prof, "root": "driven", "motion": wmotion,
+                                               **({"suit": suit_cfg} if suit_cfg else {})}}
         import time as _time
         run_id = f"r{_time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
         from .context import ContextError, with_context
@@ -814,6 +816,13 @@ class Service:
                         if not j.coupled_to and j.kind == "hinge"]
             w_series += [{"name": "wearer.support_force", "unit": "N"}, {"name": "wearer.support_force_z", "unit": "N"},
                          {"name": "wearer.clip_t", "unit": "s"}]
+            suit = getattr(getattr(built, "built", built), "suit", None)
+            if suit:
+                w_series += [{"name": "wearer.cuff_force", "unit": "N"}, {"name": "wearer.cuff_force_radial", "unit": "N"},
+                             {"name": "wearer.cuff_pressure", "unit": "Pa"}, {"name": "wearer.cuff_torque", "unit": "N*m"}]
+                w_series += [{"name": f"wearer.clearance:{pid}", "unit": "m"} for pid in suit["parts"]]
+                w_series += [{"name": f"wearer.misalign:{pid}", "unit": "m"} for pid, p in suit["parts"].items()
+                             if p["cfg"]["carrier"].startswith("pin")]
         return {"run_id": run_id, "series": (c.series() if c else []) + w_series, "t_end": t_end, "controls": controls,
                 "condition_parameters": _condition_parameters(st),
                 "board_inputs": board_inputs,
@@ -1274,7 +1283,7 @@ CONTRACT_REV = "r82"
 FEATURES = {
     "seats.stable_ids", "seat.suggest", "seat.clearance", "bonds", "threads", "fasteners", "end_play",
     "overlap_screen", "run.render", "render.captions", "render.floor", "prescribe", "tables",
-    "wearer", "wearer.clips", "wearer.motion", "wearer.grab_paused", "wearer.stream", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
+    "wearer", "wearer.clips", "wearer.motion", "wearer.grab_paused", "wearer.stream", "wearer.suit", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
     "runs.list", "runs.prune", "run.record_shapes", "motion.status.starting", "child_process_runs",
 }
 
