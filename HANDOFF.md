@@ -1,4 +1,34 @@
-# anvil-motion handoff (2026-11-24, anvil-motion-dd)
+# anvil-motion handoff
+
+## The wearer (2026-12-08, anvil-motion-e2)
+
+CR-motion-4 (docs/CR-motion-4.md, accepted by manager-18 at 3b43323; rev 1 trial2's answers, rev 2 no foam).
+Bogdan's goal: a good human body in anvil that the exosuit is fitted on and tested with, everything playable.
+
+| Milestone | State |
+|---|---|
+| M1 body | **Done, accepted.** `anvil_motion.wearer`: 20 segments, 41 coordinates, ANSUR II p5/p50/p95 profiles (or measured columns), de Leva masses (female table by `sex`), gait2392 knee coupling and foot axes, ellipse lofts, shoe, 27 mount sites, rest pose (arms clear the hips). RPCs wearer.profiles/get/set, drag on wearer.<seg>. |
+| M2 motion | **Done, accepted.** 12 clips (Reznick CC0: 5-subject walks, stairs, sit-stand; CMU: squat, half kneel). Playback in runs (study "wearer": {"motion": ...}), driven 6-DOF root, phase-aligned blend, live speed/blend controls, grab on a paused run, frames stream wearer.* values (run.start {stream}). Proof: vertical GRF RMS 0.019-0.044 BW vs the same trials' plates; fore-aft beats a pelvis point mass (0.42-0.59). |
+| M3a mock-up checklist | **Done** (docs/M3A_CHECKLIST.md, scripts/m3a_checklist.py). Sent to manager-18 for trial2. |
+| M3 fitting | Next: cuff as a bushing on bare thigh (Sun 2023 stiffness, both ends), shells as contact with the gap parameter (30 / 31 mm no-foam defaults, the rear one trial2-db's assumption), cuff forces, misalignment; reconcile the stowed-thickness method with trial2's thick.py. |
+| M4-M7 | Not started (loads export needs the engine's load-case form; M6 is anvil-d6's app; M7 upper body). |
+
+People: manager-18-c4 (accepts), anvil-d6 (app, uses wearer.* shapes), trial2-db and manager-22 (trial2 via manager-18), suit-torso-7a (torso pods script).
+
+Data: /mnt/anvil/motion-data (raw, outside git; 409 MB fetched of the 3 GB cap, logged in reznick/fetch.log). Reznick by HTTP range reads (scripts/fetch_reznick.py); CMU ASF/AMC; trial2's stowed pack dump (scripts/trial2_stowed_dump.py). Camargo (CC BY) is blocked by a Cloudflare challenge: not worked around.
+
+### Things that bit (wearer)
+- A straight knee is singular for Gauss-Newton; the coupled tibia slide's 4 mm/rad slope turned a vertical pull into -59 rad. Coupled joints are eliminated from the solve, damping scales with the error.
+- A weld to a mocap target lags and kicks: MuJoCo gives mocap bodies no velocity. The root is six driven freedoms instead.
+- Linear interpolation of 100 Hz clips gives acceleration impulses at 1 ms; low-pass 6 Hz + spline, skip the filter's edges.
+- A first-order lag on a live control still jumps velocities; use a critically damped second-order filter.
+- The vertical GRF test passes a pelvis point mass too; the fore-aft test is the one that sees the mass distribution.
+- Plug-in Gait angles put the knee 41 mm off; retarget from joint-centre vectors.
+- trimesh closest-point over thousands of points per frame is minutes per clip; the loft's own ellipse SDF is exact and 1000x faster.
+- `pkill -f` matching its own command line kills the calling shell (exit 144).
+- ANSUR circumferences have defined landmarks (handbook TR-15/007): thigh at the gluteal furrow, lower thigh at the suprapatella.
+
+## First build day (2026-11-24, anvil-motion-dd)
 
 The state of the service at the end of the first build day. Read README.md first:
 it has the measurements and the limitations. Contract: anvil CONTRACT.md
