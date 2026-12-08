@@ -58,19 +58,23 @@ def ring_perimeter(row, n: int = 720) -> float:
     return float(np.linalg.norm(np.roll(r, -1, axis=0) - r, axis=1).sum())
 
 
-def section_sdf(rows: list, local: np.ndarray) -> np.ndarray:
-    """Signed distance (m, + outside) from points to a loft of "z" rows, the points given in the same (standing)
+def section_table(rows: list) -> tuple:
+    """A loft's "z" rows as sorted arrays (Z, A, B, CX, CY): parse once, pass to section_sdf many times."""
+    Z = np.array([r[1] for r in rows])
+    order = np.argsort(Z)
+    return tuple(np.array([r[k] for r in rows], float)[order] for k in (1, 2, 3, 4, 5))
+
+
+def section_sdf(rows, local: np.ndarray, normals: bool = False):
+    """Signed distance (m, + outside) from points to a loft of "z" rows (or their section_table), the points given in
+    the same (standing)
     coordinates as the rows. The ellipse at each point's height is interpolated between the rows and the
     point's distance to it is solved exactly in that plane (Newton on the ellipse parameter); the loft's slope
     is neglected (sub-mm near the skin, checked against trimesh in tests). Beyond the loft's ends the vertical
-    overshoot is combined in; inside near an end cap, the cap is nearer."""
-    Z = np.array([r[1] for r in rows])
-    order = np.argsort(Z)
-    Z = Z[order]
-    A = np.array([r[2] for r in rows])[order]
-    B = np.array([r[3] for r in rows])[order]
-    CX = np.array([r[4] for r in rows])[order]
-    CY = np.array([r[5] for r in rows])[order]
+    overshoot is combined in; inside near an end cap, the cap is nearer. With normals=True it also returns the
+    outward unit normal in the section plane at the nearest ellipse point (n_x, n_y, 0)."""
+    Z, A, B, CX, CY = rows if isinstance(rows, tuple) else section_table(rows)
+    local = np.asarray(local, dtype=float).view(np.ndarray)  # trimesh's TrackedArray made every op 3x slower
     z = local[:, 2]
     zc = np.clip(z, Z[0], Z[-1])
     a, b = np.interp(zc, Z, A), np.interp(zc, Z, B)
@@ -87,4 +91,10 @@ def section_sdf(rows: list, local: np.ndarray) -> np.ndarray:
     radial = np.where(inside, -dist, dist)
     dz = np.maximum(Z[0] - z, 0) + np.maximum(z - Z[-1], 0)
     cap = np.minimum(z - Z[0], Z[-1] - z)
-    return np.where(dz > 0, np.hypot(np.maximum(radial, 0), dz), np.where(radial < 0, np.maximum(radial, -cap), radial))
+    out = np.where(dz > 0, np.hypot(np.maximum(radial, 0), dz), np.where(radial < 0, np.maximum(radial, -cap), radial))
+    if not normals:
+        return out
+    nx = np.cos(t) / a * np.sign(np.where(x == 0, 1.0, x))
+    ny = np.sin(t) / b * np.sign(np.where(y == 0, 1.0, y))
+    nn = np.maximum(np.hypot(nx, ny), 1e-12)
+    return out, np.c_[nx / nn, ny / nn, np.zeros_like(nx)]

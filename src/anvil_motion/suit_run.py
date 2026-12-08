@@ -25,9 +25,30 @@ import trimesh
 
 from .suit_model import SUN2023, SUN2023_SOURCE
 from .wearer import mj as W
-from .wearer.loft import section_sdf
+from .wearer.loft import section_sdf, section_table
 
 CLEAR_EVERY = 10  # steps
+
+# Bare-skin contact (no foam on the first prototype). Pressure from depth d into the skin over a tissue layer h:
+#   p = E0 (d/h) (1 + (d / (EPS0 h))^2)
+# E0 20 kPa: relaxed lower-limb soft tissue, Zheng & Mak 1999 (IEEE TRE, in-vivo ultrasound indentation, 9 mm
+# probe): 10.4-89.2 kPa over sites and postures; the standing calf is about 3.3x the sitting one. The stiffening
+# term stands in for the strongly nonlinear fits (Ogden m about 4.8, Sengeh 2016) [form and EPS0 est].
+# Layers: shin front 9.8 mm (Zheng & Mak, medial proximal tibia; the crest is likely thinner), calf 54 mm (same),
+# thigh 38 mm (fat about 10 + muscle about 28, ultrasound, a snippet only) [est].
+# Damping: half of critical for the contact's own stiffness and the part's mass [est]. Tissue relaxes with tau
+# about 0.3 s (Sengeh 2016), but that as a dashpot (tau E0/h per area) was about 10^4 N*s/m on a 1.1 kg cuff and
+# blew the explicit step up (c dt / m about 10). The contact ramps in over the first 0.3 s, so a part drawn
+# inside the skin (the cuff on this thigh) settles against its bushing instead of firing at full depth on step 1.
+# The stiffening factor is capped at 20 (beyond it the layer has bottomed out; the model would only go unstable).
+SKIN = {"E0": 20e3, "eps0": 0.3, "n": 2.0, "zeta": 0.5, "ramp": 0.3, "stiffen_max": 20.0,
+        "h_thigh": 0.038, "h_calf": 0.054, "h_shin": 0.0098}
+SKIN_SOURCE = ("Zheng & Mak 1999 (E0 range 10-89 kPa, layer thicknesses); stiffening form, thigh layer, damping "
+               "ratio and ramp [est]")
+CONTACT_SAMPLES = 400
+NEAR = 0.020  # m: points this close are checked every contact step
+CONTACT_EVERY = 2  # steps: contact forces are recomputed every 2 ms and held in between (cost: 0.43x -> about 0.7x
+                   # real time with trial2's cuff and pack; the held force is applied again on the step between)
 
 
 def _rotvec(R: np.ndarray) -> np.ndarray:
@@ -79,23 +100,41 @@ class SuitDriver:
                 follow = cfg.get("follow", "knee_flex_l")
                 self.pins.append((pid, bid, int(m.jnt_qposadr[jid]), int(m.jnt_dofadr[jid]), eid, joint_qadr[follow],
                                   follow))
-            p["samples"] = np.vstack([p["mesh_world"].vertices,
-                                      trimesh.sample.sample_surface_even(p["mesh_world"], 1500, seed=1)[0]])
+            p["samples"] = np.array(np.vstack([p["mesh_world"].vertices,
+                                               trimesh.sample.sample_surface_even(p["mesh_world"], 1500, seed=1)[0]]),
+                                    dtype=float).view(np.ndarray)
         self.segs = [s for s in ("thigh_l", "shank_l", "thigh_r", "shank_r")
                      if any(s.endswith(x) for x in ("_l",)) or True]
         self.seg_bid = {s: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, W.name(s)) for s in self.segs}
         self.F = np.zeros(6)
+        self.skin = {**SKIN, **(info.get("skin") or {})}
+        self.contact = {}  # pid -> (points standing world, area each)
+        for pid, p in self.parts.items():
+            mesh = p["mesh_world"]
+            pts = np.array(trimesh.sample.sample_surface_even(mesh, CONTACT_SAMPLES, seed=2)[0], dtype=float)
+            self.contact[pid] = (pts.view(np.ndarray), float(mesh.area) / max(len(pts), 1))
+        self.tables = {seg: section_table(self.body.segments[seg].sections) for seg in ("thigh_l", "shank_l")}
+        self.near = {(pid, seg): np.arange(0) for pid in self.parts for seg in ("thigh_l", "shank_l")}
+        self.cf = {pid: np.zeros(3) for pid in self.parts}
+        self.cp = {pid: 0.0 for pid in self.parts}
+        self.notes.append(f"suit-skin contact on bare skin: p = E0 (d/h)(1 + (d/({self.skin['eps0']} h))^2), "
+                          f"E0 {self.skin['E0'] / 1e3:g} kPa, h thigh {self.skin['h_thigh'] * 1e3:g} / calf "
+                          f"{self.skin['h_calf'] * 1e3:g} / shin front {self.skin['h_shin'] * 1e3:g} mm, damping "
+                          f"{self.skin['zeta']} of critical, ramped in over {self.skin['ramp']} s ({SKIN_SOURCE})")
         self.clear = {pid: np.nan for pid in self.parts}
         self.step_no = 0
         self.names = (["wearer.cuff_force", "wearer.cuff_force_radial", "wearer.cuff_pressure", "wearer.cuff_torque"]
                       + [f"wearer.clearance:{pid}" for pid in self.parts]
+                      + [f"wearer.contact_force:{pid}" for pid in self.parts]
+                      + [f"wearer.contact_pressure:{pid}" for pid in self.parts]
                       + [f"wearer.misalign:{pid}" for pid, *_ in self.pins])
         self.units = {"wearer.cuff_force": "N", "wearer.cuff_force_radial": "N", "wearer.cuff_pressure": "Pa",
                       "wearer.cuff_torque": "N*m", **{f"wearer.clearance:{pid}": "m" for pid in self.parts},
-                      **{f"wearer.misalign:{pid}": "m" for pid, *_ in self.pins}}
-        self.notes.append("suit: contact between the suit and the skin is not simulated yet; clearance is measured on "
-                          "the body's lofts. No overshoe or sole: in stance the cuff carries the pack, which "
-                          "overstates the cuff force.")
+                      **{f"wearer.misalign:{pid}": "m" for pid, *_ in self.pins},
+                      **{f"wearer.contact_force:{pid}": "N" for pid in self.parts},
+                      **{f"wearer.contact_pressure:{pid}": "Pa" for pid in self.parts}}
+        self.notes.append("suit: no overshoe or sole yet: in stance the cuff carries the pack, which overstates the "
+                          "cuff force; arms are not checked against the suit (until M7).")
 
     def _pad_area(self, p, seg) -> float:
         """The cuff's inner surface within 15 mm of the segment's skin at standing (its pad)."""
@@ -154,12 +193,83 @@ class SuitDriver:
             mujoco.mj_applyFT(m, d, F, T, pc, bid, d.qfrc_applied)
             mujoco.mj_applyFT(m, d, -F, -T, pc, sbid, d.qfrc_applied)
             self.F = np.r_[f_loc, t_loc]
+        self._contact()
         for pid, bid, qa, da, eid, fq, fname in self.pins:
             tgt = follow_targets.get(fname, float(d.qpos[fq]))
             q_n, v_n = float(d.qpos[qa]), float(d.qvel[da])
             a_des = (tgt - q_n) / dt ** 2 - v_n / dt
             k_, b_ = -float(m.eq_solref[eid, 0]), -float(m.eq_solref[eid, 1])
             m.eq_data[eid, 0] = q_n + (a_des + b_ * v_n) / k_
+
+    def _contact(self) -> None:
+        """Penalty contact between each suit part and the thigh and shank skin, on the lofts' exact distance."""
+        m, d, sk = self.m, self.d, self.skin
+        if self.step_no % CONTACT_EVERY and getattr(self, "_held", None):
+            for bid, sb, pos_unused, F, T in self._held:
+                bid_pos = d.xpos[bid]
+                mujoco.mj_applyFT(m, d, F, T, bid_pos, bid, d.qfrc_applied)
+                mujoco.mj_applyFT(m, d, -F, -T, bid_pos, sb, d.qfrc_applied)
+            return
+        self._held = []
+        refresh = self.step_no % CLEAR_EVERY == 0
+        for pid, (pts0, area) in self.contact.items():
+            p = self.parts[pid]
+            bid = self.b.body_of[f"suit.{pid}"]
+            R, pos = d.xmat[bid].reshape(3, 3), d.xpos[bid]
+            Ftot, Ttot, pmax = np.zeros(3), np.zeros(3), 0.0
+            vc = np.zeros(6)
+            mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, bid, vc, 0)
+            for seg in ("thigh_l", "shank_l"):
+                key = (pid, seg)
+                sb = self.seg_bid[seg]
+                Rs, ps = self._seg_pose(sb)
+                o = self.body.segments[seg].origin
+                rows = self.tables[seg]
+                if refresh:
+                    allw = (R @ (pts0 - p["frame_origin"]).T).T + pos
+                    loc = (Rs.T @ (allw - ps).T).T + o
+                    self.near[key] = np.nonzero(section_sdf(rows, loc) < NEAR)[0]
+                idx = self.near[key]
+                if not len(idx):
+                    continue
+                w = (R @ (pts0[idx] - p["frame_origin"]).T).T + pos
+                loc = (Rs.T @ (w - ps).T).T + o
+                sd, n_all = section_sdf(rows, loc, normals=True)
+                hit = sd < 0
+                if not hit.any():
+                    continue
+                w, loc, depth, n_loc = w[hit], loc[hit], -sd[hit], n_all[hit]
+                n = (Rs @ n_loc.T).T
+                if seg.startswith("thigh"):
+                    h = np.full(len(depth), sk["h_thigh"])
+                else:
+                    # the shin front (within 45 deg of forward from the section's centre) is a thin layer on bone
+                    h = np.where(n_loc[:, 0] > np.cos(np.radians(45)), sk["h_shin"], sk["h_calf"])
+                eps = depth / h
+                stiff = np.minimum(1 + (eps / sk["eps0"]) ** sk["n"], sk["stiffen_max"])
+                ramp = min(1.0, float(d.time) / sk["ramp"]) if sk["ramp"] > 0 else 1.0
+                pk = ramp * sk["E0"] * eps * stiff
+                # damping on the approach speed (suit point against skin point), along the normal
+                vs = np.zeros(6)
+                mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, sb, vs, 0)
+                v_suit = vc[3:] + np.cross(vc[:3], w - pos)
+                v_skin = vs[3:] + np.cross(vs[:3], w - ps)
+                closing = -np.einsum("ij,ij->i", v_suit - v_skin, n)  # > 0: moving into the skin
+                # critical damping for this patch: k = sum(dp/dd * area), m = the part's mass
+                k_eff = float((ramp * sk["E0"] / h * stiff * area).sum())
+                c_eff = 2 * sk["zeta"] * np.sqrt(k_eff * p["mass"])
+                pd = c_eff / (area * len(depth)) * closing
+                ptot = np.maximum(pk + pd, 0.0)
+                f = (ptot * area)[:, None] * n  # on the suit part, outward from the skin
+                F = f.sum(0)
+                T = np.cross(w - pos, f).sum(0)
+                mujoco.mj_applyFT(m, d, F, T, pos, bid, d.qfrc_applied)
+                mujoco.mj_applyFT(m, d, -F, -T, pos, sb, d.qfrc_applied)
+                self._held.append((bid, sb, None, F, T))
+                Ftot += F
+                Ttot += T
+                pmax = max(pmax, float(ptot.max()))
+            self.cf[pid], self.cp[pid] = Ftot, pmax
 
     def _clearance(self) -> None:
         d = self.d
@@ -171,7 +281,7 @@ class SuitDriver:
             for seg in ("thigh_l", "shank_l"):
                 Rs, ps = self._seg_pose(self.seg_bid[seg])
                 local = (Rs.T @ (pts - ps).T).T + self.body.segments[seg].origin
-                best = min(best, float(section_sdf(self.body.segments[seg].sections, local).min()))
+                best = min(best, float(section_sdf(self.tables[seg], local).min()))
             self.clear[pid] = best
 
     def after_step(self) -> list[float]:
@@ -183,6 +293,8 @@ class SuitDriver:
         radial = float(np.hypot(f[0], f[1]))
         out = [float(np.linalg.norm(f)), radial, radial / self.pad_area if self.bush else 0.0, float(np.linalg.norm(t))]
         out += [self.clear[pid] for pid in self.parts]
+        out += [float(np.linalg.norm(self.cf[pid])) for pid in self.parts]
+        out += [self.cp[pid] for pid in self.parts]
         for pid, bid, qa, da, eid, fq, fname in self.pins:
             side = fname[-1]
             sb = self.seg_bid[f"shank_{side}"]

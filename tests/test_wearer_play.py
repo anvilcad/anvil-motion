@@ -187,15 +187,18 @@ def _suit(stiffness="high"):
 
 @pytest.mark.skipif(not __import__("os").path.exists(TRIAL2_STL), reason="trial2's STLs are not on this machine")
 def test_a_standing_wearer_holds_the_suits_weight_in_the_cuff():
-    """Standing still, the bushing settles to the suit's weight (cuff 1.145 kg declared + pack 1.493 kg from A356
-    density x mesh volume), the pin sits on the knee, and the cuff sags by about weight / Kz."""
+    """Standing still, the bushing holds the suit's weight (cuff 1.145 kg declared + pack 1.493 kg from A356
+    density x mesh volume) and the pin sits near the knee."""
     a = load({"instances": [], "surfaces": [], "wearer": {"profile": "ansur2-male-p50", "suit": _suit()}})
     c = compile_study({"id": "s", "kind": "motion", "time": {"end": "2 s", "dt": "1 ms"}}, a.seat_map, a.instance_ids)
     r = asyncio.run(Run("s", a.built, c, a.seats, [], RunOptions(realtime=False), faces=a.faces).execute())
     S = r["series"]
     mass = sum(p["mass"] for p in a.built.suit["parts"].values())
     assert S["wearer.cuff_force"]["unit"] == "N"
-    assert S["wearer.cuff_force"]["v"][-1] == pytest.approx(mass * G, rel=0.02)
+    # The bushing carries the weight and also balances the skin pushing the cuff out (it is drawn 19 mm into this
+    # thigh), so its force lies between the weight and the weight plus that contact force.
+    f, c = S["wearer.cuff_force"]["v"][-1], S["wearer.contact_force:cuff"]["v"][-1]
+    assert mass * G * 0.98 <= f <= mass * G + c + 1.0, (f, mass * G, c)
     # standing, the only misalignment is the cuff's sag on its bushing: 2.4 mm down (weight / Kz) plus a small
     # pitch from the pack's moment, 4.1 mm at the shin point (measured)
     assert S["wearer.misalign:pack"]["v"][-1] < 0.006
@@ -220,3 +223,26 @@ def test_suit_presets_and_meshes_through_the_service():
     V = np.array(g["suit"][0]["mesh"]["vertices"])
     assert V[:, 2].min() < 0.0 < V[:, 2].max() < 0.3
     assert "suit.cuff" in r["wearer"]["poses"]
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(TRIAL2_STL), reason="trial2's STLs are not on this machine")
+def test_suited_walk_has_stable_bare_skin_contact():
+    """AB01 1.2 m/s, trial2-o2 at the high stiffness end, 3 s. The cuff is drawn 19 mm inside this thigh: the skin
+    pushes it out against its bushing (clearance settles near -9 mm) at a few kPa, and nothing blows up. The first
+    version, with the tissue's relaxation time as a dashpot, threw the cuff 2 m (c dt / m about 10)."""
+    import json
+
+    from anvil_motion.suit_model import SUITS
+    suit = json.loads((SUITS / "trial2-o2.json").read_text())
+    a = load({"instances": [], "surfaces": [], "wearer": {"profile": "ansur2-male-p50", "root": "driven",
+                                                          "motion": {"clip": CLIP}, "suit": suit}})
+    c = compile_study({"id": "w", "kind": "motion", "time": {"end": "3 s", "dt": "1 ms"}}, a.seat_map, a.instance_ids)
+    r = asyncio.run(Run("w", a.built, c, a.seats, [], RunOptions(realtime=False), faces=a.faces).execute())
+    assert r["status"] == "ok", [(k["name"], k["detail"]) for k in r["checks"] if k["status"] == "fail"]
+    S = r["series"]
+    assert max(S["wearer.cuff_force"]["v"]) < 120  # 55 N measured
+    cp = np.array(S["wearer.contact_pressure:cuff"]["v"])
+    assert 1e3 < np.median(cp[len(cp) // 2:]) < 16e3  # 3.4 kPa measured, under the 16-34 kPa discomfort band
+    cl = np.array(S["wearer.clearance:cuff"]["v"])
+    assert -0.015 < np.median(cl[len(cl) // 2:]) < -0.003
+    assert any("Zheng & Mak 1999" in n for n in r["notes"])
