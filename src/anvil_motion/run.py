@@ -408,6 +408,10 @@ class RunOptions:
     checks: bool = True  # False inside a check's own rerun
     convergence: bool = True  # False: skip time/exchange_convergence (an "inherited" sweep point)
     interactive: bool = False  # live inputs: realtime, two-way exchange, 60 Hz frames
+    # Extra wearer series a client wants in every motion.frame (names or fnmatch patterns, e.g.
+    # "wearer.moment:*"). Without it frames carry wearer.clip_t and the support forces only: 37 moments at 60 Hz
+    # in every frame would be most of the frame for a plot nobody opened. The run result always has them all.
+    stream: list | None = None
     replay: list | None = None  # an input timeline to re-apply at the same steps
 
 
@@ -659,6 +663,11 @@ class Run:
             else:
                 notes.append(f"wearer: {b.wearer.profile.id} holds its pose (no clip); a pull while paused moves it")
         self._wdrv = wdrv
+        w_stream: set = set()
+        if wdrv is not None:
+            import fnmatch
+            pats = ["wearer.clip_t", "wearer.support_force", "wearer.support_force_z"] + list(self.opts.stream or [])
+            w_stream = {n for n in wdrv.names if any(fnmatch.fnmatchcase(n, p) for p in pats)}
         self._md = (m, d)
         w_rec: list = []
         # With a wearer playing a clip, the body's energy comes from the clip (it is driven kinematically), so
@@ -1095,7 +1104,9 @@ class Run:
                                                        "poses": poses,
                                                        **({"inputs_applied": applied_since_frame} if applied_since_frame else {}),
                                                        **({"firmware": link.take_outputs()} if link else {}),
-                                                       "values": {s["name"]: v for s, v in zip(c.series(), vals)} if c else {}})
+                                                       "values": {**({s["name"]: v for s, v in zip(c.series(), vals)} if c else {}),
+                                                                  **({n: v for n, v in zip(wdrv.names, w_now) if n in w_stream}
+                                                                     if (wdrv is not None and w_now is not None) else {})}})
                     applied_since_frame = []
                 # Keeping up is re-judged every 0.25 s: falling behind needs both a slow window (< 0.9x)
                 # and more than 0.2 s of accumulated lag, so warm-up does not condemn a run that then

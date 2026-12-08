@@ -695,17 +695,17 @@ class Service:
     async def run_start(self, study: Any = None, overrides: dict | None = None, realtime: bool = True,
                         duration: float | None = None, couple: dict | None = None, time: dict | None = None,
                         conditions: list | None = None, interactive: bool = False,
-                        replay_inputs: str | None = None) -> dict:
+                        replay_inputs: str | None = None, stream: list | None = None) -> dict:
         self.starting += 1
         try:
-            return await self._run_start(study=study, overrides=overrides, realtime=realtime, duration=duration, couple=couple, time=time, conditions=conditions, interactive=interactive, replay_inputs=replay_inputs)
+            return await self._run_start(study=study, overrides=overrides, realtime=realtime, duration=duration, couple=couple, time=time, conditions=conditions, interactive=interactive, replay_inputs=replay_inputs, stream=stream)
         finally:
             self.starting -= 1
 
     async def _run_start(self, study: Any = None, overrides: dict | None = None, realtime: bool = True,
                         duration: float | None = None, couple: dict | None = None, time: dict | None = None,
                         conditions: list | None = None, interactive: bool = False,
-                        replay_inputs: str | None = None) -> dict:
+                        replay_inputs: str | None = None, stream: list | None = None) -> dict:
         """couple/time merge into the study's own blocks for this run only; a check's remedy
         (checks[].remedy.run_start) is exactly such a set of parameters."""
         if couple or time:
@@ -763,13 +763,13 @@ class Service:
                 raise RpcError("validation", f"no recorded run {replay_inputs!r} to replay inputs from")
             replay = [{**e, "value_si": e.get("value_si")} for e in src.get("inputs", [])]
         opts = RunOptions(realtime=realtime or interactive, t_end=duration if (duration and not c) else None,
-                          interactive=interactive, replay=replay)
+                          interactive=interactive, replay=replay, stream=list(stream) if stream else None)
         runs_dir = sess.runs_dir or (self.runs_root / "unsaved" if self.runs_root else None)
         disk_warnings = await asyncio.to_thread(self._disk_check, runs_dir, c, built.spec, duration)
         job = {"run_id": run_id, "spec": spec_run, "model_opts": model_opts, "study": st, "overrides": overrides,
                "surfaces": spec_run.get("surfaces", []), "runs_dir": str(runs_dir) if runs_dir else None,
                "opts": {k: getattr(opts, k) for k in ("realtime", "frame_hz", "record_every", "dt", "t_end", "exchange",
-                                                      "checks", "convergence", "interactive", "replay", "dt_scale")}}
+                                                      "checks", "convergence", "interactive", "replay", "dt_scale", "stream")}}
         proc, conn = await self._take_child()
         conn.send(("job", job))
         handle = RunHandle(self, sess, run_id, proc, conn, opts)
@@ -1274,7 +1274,7 @@ CONTRACT_REV = "r82"
 FEATURES = {
     "seats.stable_ids", "seat.suggest", "seat.clearance", "bonds", "threads", "fasteners", "end_play",
     "overlap_screen", "run.render", "render.captions", "render.floor", "prescribe", "tables",
-    "wearer", "wearer.clips", "wearer.motion", "wearer.grab_paused", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
+    "wearer", "wearer.clips", "wearer.motion", "wearer.grab_paused", "wearer.stream", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
     "runs.list", "runs.prune", "run.record_shapes", "motion.status.starting", "child_process_runs",
 }
 

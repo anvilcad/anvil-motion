@@ -151,3 +151,24 @@ def test_a_wearer_without_a_clip_holds_its_pose():
     # holding a straight leg against gravity: the shank and foot hang, about no moment at the knee
     assert np.abs(knee).max() < 5.0
     assert any("holds its pose" in n for n in r["notes"])
+
+
+def test_frames_carry_the_wearer_values():
+    """anvil-d6: live plots read motion.frame values; the wearer's series were only in the result."""
+    a = load({"instances": [], "surfaces": [], "wearer": {"profile": "ansur2-male-p50", "root": "driven",
+                                                          "motion": {"clip": CLIP}}})
+    c = compile_study({"id": "w", "kind": "motion", "time": {"end": "0.5 s", "dt": "1 ms"}}, a.seat_map, a.instance_ids)
+    frames = []
+
+    async def notify(method, params):
+        if method == "motion.frame":
+            frames.append(params)
+    asyncio.run(Run("w", a.built, c, a.seats, [], RunOptions(realtime=False), notify=notify, faces=a.faces).execute())
+    v = frames[-1]["values"]
+    assert {"wearer.clip_t", "wearer.support_force", "wearer.support_force_z"} == set(v)  # the cheap default
+    frames.clear()
+    asyncio.run(Run("w", a.built, c, a.seats, [], RunOptions(realtime=False, stream=["wearer.moment:knee*"]),
+                    notify=notify, faces=a.faces).execute())
+    v = frames[-1]["values"]
+    assert {"wearer.moment:knee_flex_r", "wearer.moment:knee_flex_l", "wearer.clip_t"} <= set(v)
+    assert "wearer.moment:hip_flex_r" not in v
