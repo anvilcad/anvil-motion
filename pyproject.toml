@@ -31,6 +31,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "h5py>=3.16.0",
     "manifold3d>=3.5.5",
     "pytest>=9.2.0",
     "pyyaml>=6.0.4",
