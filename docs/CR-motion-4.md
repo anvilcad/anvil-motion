@@ -1,7 +1,8 @@
 # CR-motion-4: the wearer (a human body the suit is fitted on and tested with)
 
 Status: **accepted by manager-18 (3b43323); revision 1 folds in trial2's answers (trial2-db via manager-18,
-2026-12-08), binding for M3.** Author: anvil-motion-e2, 2026-12-08.
+2026-12-08), binding for M3. Revision 2: no foam on the first prototype (Bogdan, Discord 1579652011564204033,
+relayed by trial2-db and manager-22).** Author: anvil-motion-e2, 2026-12-08.
 Reviewers: manager-18 (accepts), manager-22 / trial2-db (trial2's veto), anvil-19 (the app part, section 5).
 
 Bogdan's goal (Discord 1579646256173817978): "the real testing for the suit can be integrated into anvil.
@@ -224,6 +225,19 @@ The suit is an ordinary anvil assembly (trial2's `t2-leg.anvil.json`). A study g
       interfaces.md:65 hold: the sleeve is on the shin.
   - **The overshoe** is `rest` on the shoe. The 25 mm heel strap is retention only (0.5 kN), not modelled as
     a bushing.
+- **Revision 2: no foam on the first prototype** (Bogdan's decision). There is no EVA shin sleeve and no
+  cuff lining. This replaces the sleeve wording above:
+  - **The greave and rear shell hang over the BARE shin with an air gap.** They touch only if the gap
+    closes. The gap is a parameter, reported as its minimum per clip. Closing anywhere is a contact event
+    with its pressure.
+    - No-foam defaults from trial2-db (the shells are unchanged):
+      - shin front about 30 mm (15 air + 15 empty sleeve zone; interfaces.md:65);
+      - rear calf about 31 mm (16 air + an assumed 15 mm sleeve: **trial2-db's assumption, not measured**).
+    - The ankle front's old "up to 6 mm into the sleeve zone" is now clearance, not contact.
+  - **The cuff bushing sits on bare, unlined thigh.** It uses Sun 2023's stiffness at the bare-tissue end
+    if the paper separates padded from bare; the result says which was used.
+  - **Foam is an optional layer** (thickness and stiffness per contact), kept for the next prototype.
+  - trial2's 172 kPa shin result is void.
 - **Registration (confirmed by trial2-db).**
   - The suit frame's origin is on the exo knee axis, knee straight, standing.
   - The pins sit at y ±84 mm, at the lateral femoral epicondyle height (491 mm at p50).
@@ -418,6 +432,7 @@ acceleration) and the tolerance is revisited openly, not quietly.
 |---|---|---|
 | **M1 Legs body** | profiles p5/p50/p95; pelvis and legs in full detail (knee coupling, ankle, subtalar, MTP, lofts, shoe); trunk, head and arms as massed segments; mount sites; `wearer.get`, `wearer.profiles`; IK drag on the body | 6.1 passes; drag ≤ 30 ms with the body plus 20 parts; the body on screen in anvil-19's workspace |
 | **M2 Motion** | Reznick and Camargo walk, stairs and sit-stand clips; CMU squat and kneel retargeted; playback and live clip/speed controls | 6.2 passes; playback ≥ 1x real time with the body and the 4 mounted suit parts; frames at 60 Hz |
+| **M3a Mock-up fit prediction** | before the rest of M3: clearance and contact per clip on the p50 body, as a checklist the full-PLA fit and motion mock-up (about $270, under consideration) can confirm or refute on the person | a written checklist with predicted gap and contact per clip and body region, each with its ±5 mm band |
 | **M3 Fitting** | cuff, greaves and rear shell attached (cuff bushing; greave and rear shell resting on the EVA sleeve); clearance, misalignment and cuff forces as series and events; knee ROM sweeps; squat and kneel shown failing with part and angle | 6.3 rows 1-2 pass and row 3 is reported; every 4-table test has a run; results stated at both ends of the stiffness range |
 | **M4 Loads** | seat loads per task; joint moment deltas; weight split; `export.load_cases` with the engine's agreed form | struct's strut and lug loads reproduced within 10 %; one exported case solved by the engine |
 | **M5 Deploy and stow** | the hand-assisted sequence with hand forces; clearance along the path | trial2's numbers reproduced (6.3); the time and hand force per step reported |
