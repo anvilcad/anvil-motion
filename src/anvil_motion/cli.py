@@ -147,7 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     wi.add_argument("--impactor-mass", type=float, required=True, help="kg")
     wi.add_argument("--speed", type=float, required=True, help="m/s")
     wi.add_argument("--plate-mass", type=float, default=0.0, help="kg of plate between the impactor and the skin")
-    wi.add_argument("--contact-k", type=float, help="N/m impactor-to-plate contact (a pad); default rigid")
+    wi.add_argument("--contact-k", type=float, help="N/m impactor-to-plate contact (a pad); default: rigid, the impactor and the plate move as "
+                         "one mass from first touch (the stiffest case for the chest)")
     wi.add_argument("--k12-scale", type=float, default=1.0,
                     help="scale on the skin-and-flesh spring (contact area / the 15 cm impactor's, Thunnissen 1994)")
     wi.add_argument("--profile", default="ansur2-male-p50", help="for the chest depth in VC")
@@ -184,10 +185,17 @@ def main(argv: list[str] | None = None) -> int:
         inside = any(abs(a.impactor_mass - c["impactor_kg"]) < 2 and abs(a.speed - c["speed_m_s"]) < 0.5
                      for c in r["valid_for"])
         summ["within_tuning"] = inside
+        summ["contact"] = "rigid" if (a.contact_k is None or a.plate_mass <= 0) else {"pad_N_per_m": a.contact_k}
         if a.json:
             print(json.dumps({**summ, "series": {k: r[k][::5].round(6).tolist() for k in
                                                   ("t", "force", "deflection", "rate", "vc")}}))
             return 0
+        rigid = a.contact_k is None or a.plate_mass <= 0
+        print(f"impactor {a.impactor_mass:g} kg at {a.speed:g} m/s; "
+              + (f"plate {a.plate_mass:g} kg, " if a.plate_mass > 0 else "no plate, ")
+              + ("impactor-to-plate contact rigid (the default: they move as one mass)" if rigid and a.plate_mass > 0
+                 else f"impactor-to-plate pad {a.contact_k:g} N/m" if not rigid else "impactor on the skin")
+              + (f"; skin spring x{a.k12_scale:g}" if a.k12_scale != 1 else ""))
         print(f"peak force {r['peak_force_N']:.0f} N at {r['deflection_at_peak_m'] * 1e3:.1f} mm chest deflection; "
               f"max deflection {r['max_deflection_m'] * 1e3:.1f} mm; VC max {r['vc_max_m_s']:.2f} m/s "
               f"(chest depth {summ['chest_depth_m'] * 1e3:.0f} mm); contact {r['duration_s'] * 1e3:.0f} ms")
