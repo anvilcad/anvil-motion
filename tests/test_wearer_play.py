@@ -263,3 +263,12 @@ def test_a_foam_layer_adds_thickness_inside_the_cuff():
     foamed, notes = peak({"foam": {"thickness": 0.010, "E": 100e3, "source": "test value"}})
     assert foamed > bare > 0
     assert any("foam layer: 10 mm" in n for n in notes)
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(TRIAL2_STL), reason="trial2's STLs are not on this machine")
+def test_run_start_says_what_a_suited_run_simulates():
+    from anvil_motion.suit_run import SETTLE_S, static_notes
+    notes = static_notes("trial2-o2")
+    assert any("contact IS simulated" in n and "bare skin" in n for n in notes)
+    assert any("not simulated" in n and "overshoe" in n for n in notes)
+    assert any("high end" in n for n in notes) and SETTLE_S >= 0.3

@@ -52,6 +52,33 @@ CONTACT_EVERY = 2  # steps: contact forces are recomputed every 2 ms and held in
                    # real time with trial2's cuff and pack; the held force is applied again on the step between)
 
 
+SETTLE_S = 0.5  # s: the contact ramp (0.3 s) plus 0.2 s for the cuff to settle on its bushing; extremes before this
+                # are settling, not wear (anvil-d6 saw -19 mm at 0.001 s)
+
+
+def static_notes(cfg: dict) -> list[str]:
+    """What a suited run simulates and what it does not, known before it starts (run.start's reply)."""
+    from .suit_model import resolve
+    cfg = resolve(cfg)
+    sk = {**SKIN, **(cfg.get("skin") or {})}
+    out = []
+    for p in cfg.get("parts", []):
+        kind = p["carrier"].split(":")[0]
+        if kind == "bushing":
+            st = p.get("stiffness", "low")
+            out.append(f"suit {p['id']}: on a 6-DOF bushing to {p['carrier'].split(':')[1]}, "
+                       f"{'Sun 2023 ' + st + ' end' if isinstance(st, str) else 'given'} stiffness")
+        else:
+            out.append(f"suit {p['id']}: on the suit's pin, following {p.get('follow')}")
+    foam = sk.get("foam")
+    out.append(f"suit-skin contact IS simulated: a penalty on the body's lofts, E0 {sk['E0'] / 1e3:g} kPa "
+               f"({'over ' + str(float(foam['thickness']) * 1e3) + ' mm of foam' if foam else 'bare skin, no foam'})")
+    out.append("not simulated: the overshoe and sole (in stance the cuff carries the pack: cuff force overstated), "
+               "strap slip, arms against the suit, muscle activation stiffening the skin")
+    out.append(f"settling: the first {SETTLE_S} s (contact ramp-in, the cuff settling on its bushing) is not wear")
+    return out
+
+
 def _rotvec(R: np.ndarray) -> np.ndarray:
     q = np.zeros(4)
     mujoco.mju_mat2Quat(q, R.reshape(-1))

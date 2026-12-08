@@ -848,6 +848,7 @@ class Service:
             await self.send(sess, "motion.done", {"run_id": run_id, "status": res["status"], "checks": res.get("checks", []),
                                                   "requirements": res.get("requirements", []),
                                                   "duration_s": res.get("duration_s", 0), "frames": res.get("frames", 0),
+                                                  "notes": res.get("notes", []),
                                                   "error": res.get("error")})
 
         entry["task"] = asyncio.create_task(go())
@@ -868,7 +869,16 @@ class Service:
                 w_series += [{"name": f"wearer.clearance:{pid}", "unit": "m"} for pid in suit["parts"]]
                 w_series += [{"name": f"wearer.misalign:{pid}", "unit": "m"} for pid, p in suit["parts"].items()
                              if p["cfg"]["carrier"].startswith("pin")]
+        start_notes, settle = [], None
+        wcfg = (spec_run.get("wearer") or {})
+        if wcfg.get("suit"):
+            from .suit_run import SETTLE_S, static_notes
+            try:
+                start_notes, settle = static_notes(wcfg["suit"]), SETTLE_S
+            except Exception as e:  # the run itself reports a bad suit; the notes are a courtesy
+                start_notes = [f"suit: {e}"]
         return {"run_id": run_id, "series": (c.series() if c else []) + w_series, "t_end": t_end, "controls": controls,
+                "notes": start_notes, **({"settle_s": settle} if settle is not None else {}),
                 "condition_parameters": _condition_parameters(st),
                 "board_inputs": board_inputs,
                 "replaying": replay_inputs, "inputs_replayed": len(replay or []), "warnings": disk_warnings}

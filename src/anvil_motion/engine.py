@@ -68,7 +68,15 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
         asm = got.get("assembly", got) if isinstance(got, dict) else {}  # reply is {assembly, warnings?} (anvil-f8)
         engine_warnings = got.get("warnings", []) if isinstance(got, dict) else []
         parts: dict[str, dict] = {}
+        # Instances a project suit wears (CONTRACT 57) are simulated as suit bodies, not as assembly instances: once
+        # is enough, and a fresh suit part (an empty part with no material yet) must not fail the whole load
+        # (anvil-d6's first real-engine load: "part 'pin' has no material").
+        wb0 = got.get("wearer") if isinstance(got, dict) else None
+        worn = {p.get("instance") for s_ in ((wb0 or {}).get("suits") or []) for p in (s_.get("parts") or [])
+                if p.get("instance")}
         for inst in asm.get("instances", []):
+            if inst["id"] in worn:
+                continue
             pid = inst["part"]
             if pid not in parts:
                 try:
@@ -105,7 +113,8 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
             if body.get("kind") == "motion":
                 studies.append(body)
         spec = {"name": document.get("name", "assembly"), "revision": asm.get("revision", 0),
-                "instances": [{**{k: v for k, v in i.items()}, **parts[i["part"]]} for i in asm.get("instances", [])],
+                "instances": [{**{k: v for k, v in i.items()}, **parts[i["part"]]} for i in asm.get("instances", [])
+                              if i["id"] not in worn],
                 "surfaces": asm.get("surfaces", []),
                 "bonds": asm.get("bonds", []),  # assembly.bond_set (exo-trial M20; engine half by anvil-f8)
                 "studies": studies,
@@ -138,10 +147,19 @@ async def _project_wearer(call, wb: dict, asm: dict, spec: dict) -> None:
     cache: dict = {}
 
     async def part_data(pid):
+        """(mass properties or the reason there are none, mesh or None). Each fails on its own: a part with no
+        material still has a shape, and a declared mass can stand in."""
         if pid not in cache:
-            mp = await call("part.mass_properties", part=pid)
-            tess = await call("geometry.tessellate", part=pid)
-            cache[pid] = (mp, from_tessellation(tess) if isinstance(tess, dict) else None)
+            try:
+                mp = await call("part.mass_properties", part=pid)
+            except EngineError as e:
+                mp = str(e)
+            try:
+                tess = await call("geometry.tessellate", part=pid)
+                mesh = from_tessellation(tess) if isinstance(tess, dict) else None
+            except EngineError:
+                mesh = None
+            cache[pid] = (mp, mesh)
         return cache[pid]
     resolved: dict = {}
     problems: list = []
@@ -159,23 +177,27 @@ async def _project_wearer(call, wb: dict, asm: dict, spec: dict) -> None:
                 R, t = _quat_mat(pose.get("quat", [1, 0, 0, 0])), np.asarray(pose.get("pos", [0, 0, 0]), float)
             else:
                 pid, R, t = p.get("part"), np.eye(3), np.zeros(3)
-            try:
-                mp, mesh = await part_data(pid)
-            except EngineError as e:
-                problems.append({"suit": suit.get("id"), "part_id": p.get("id"), "message": str(e)})
-                continue
+            mp, mesh = await part_data(pid)
             if not mesh:
                 problems.append({"suit": suit.get("id"), "part_id": p.get("id"),
                                  "message": f"the engine gave no tessellation for part {pid!r}"})
                 continue
             V = (R @ np.asarray(mesh["vertices"], float).T).T + t
-            I = R @ np.asarray(mp["inertia"], float) @ R.T
-            com = R @ np.asarray(mp["com"], float) + t
-            parts.append({**{k: v for k, v in p.items() if k not in ("part", "instance")},
-                          "mesh": {"vertices": V.tolist(), "triangles": mesh["triangles"]},
-                          "mass_props": {"mass": float(mp["mass"]), "com": com.tolist(), "inertia": I.tolist()},
-                          "mass_source": f"engine part.mass_properties of {pid!r} ({mp.get('density_source', 'its material')})",
-                          "ref": {"part": pid, **({"instance": p["instance"]} if p.get("instance") else {})}})
+            entry = {**{k: v for k, v in p.items() if k not in ("part", "instance")},
+                     "mesh": {"vertices": V.tolist(), "triangles": mesh["triangles"]},
+                     "ref": {"part": pid, **({"instance": p["instance"]} if p.get("instance") else {})}}
+            if isinstance(mp, dict):
+                I = R @ np.asarray(mp["inertia"], float) @ R.T
+                com = R @ np.asarray(mp["com"], float) + t
+                entry["mass_props"] = {"mass": float(mp["mass"]), "com": com.tolist(), "inertia": I.tolist()}
+                entry["mass_source"] = f"engine part.mass_properties of {pid!r} ({mp.get('density_source', 'its material')})"
+            elif p.get("mass") is None:
+                problems.append({"suit": suit.get("id"), "part_id": p.get("id"),
+                                 "message": f"left out: {mp}; give the part a material, or the suit part a \"mass\" (kg)"})
+                continue
+            else:
+                entry["mass_source"] = p.get("mass_source") or f"declared in the suit ({mp})"
+            parts.append(entry)
         resolved[suit.get("id")] = {"id": suit.get("id"), "label": suit.get("label", suit.get("id")),
                                     "origin": suit.get("origin", "kjc_l"), "units": "m", "parts": parts,
                                     "source": "project", "preset": False}
