@@ -202,6 +202,10 @@ class SuitDriver:
             d.qvel[da + 3:da + 6] = R.T @ w  # free joint angular velocity is local
         for pid, bid, qa, da, eid, fq, fname in self.pins:
             d.qpos[qa] = d.qpos[fq]
+            # moving with the joint it follows: started at rest, the pack was jerked into the swing (a 34 mm
+            # misalignment at t = 0.04 s on walk-1x0, anvil-d6)
+            jf = next(j for j in range(m.njnt) if int(m.jnt_qposadr[j]) == fq)
+            d.qvel[da] = d.qvel[m.jnt_dofadr[jf]]
         mujoco.mj_forward(m, d)
 
     def before_step(self, follow_targets: dict) -> None:
