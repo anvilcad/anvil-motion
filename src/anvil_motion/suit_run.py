@@ -99,6 +99,50 @@ def tissue_pressure(depth, h, sk: dict, foam_t: float = 0.0, foam_E: float = 1.0
     return sk["E0"] * depth / h * stiff, None, stiff
 
 
+E0_RANGE = {"low": 10.4e3, "default": SKIN["E0"], "high": 89.2e3}  # Zheng & Mak 1999, over sites and postures
+PATCHES = {  # body patch -> its tissue layer to bone (the SKIN key) and what it is
+    "thigh_band": ("h_thigh", "thigh, the cuff band: fat about 10 + muscle about 28 mm over the femur [est]"),
+    "calf": ("h_calf", "back of the shank: Zheng & Mak 1999"),
+    "shin_front": ("h_shin", ("front of the shank, within 45 deg of forward: Zheng & Mak 1999 (medial proximal "
+                              "tibia; the crest is likely thinner)")),
+}
+
+
+def foundation(sk: dict | None = None, n_table: int = 12) -> dict:
+    """The skin under a pad as an elastic foundation, from the same law as the contact (tissue_pressure), for an
+    FEA that rests a part on the body (anvil wearer export, "contact_foundation"). Keyed by body patch: a patch is a
+    later data row, not a schema change (the torso's chest and back have no source here yet)."""
+    sk = {**SKIN, **(sk or {})}
+    out = {
+        "law": "p = E0 (d/h) (1 + (d / (eps0 h))^n), the stiffening factor capped at stiffen_max; d = compression "
+               "(m), h = the patch's tissue depth to bone (m). At d = h the tissue has bottomed out: treat it as a "
+               "rigid stop (bone), not as more spring.",
+        "eps0": sk["eps0"], "n": sk["n"], "stiffen_max": sk["stiffen_max"],
+        "E0_Pa": dict(E0_RANGE),
+        "kt_basis": "tangential Winkler k = G/h with G = E0/3 (nearly incompressible tissue) [est]; the suit sim "
+                    "carries shear in the cuff's bushing (Sun 2023), not in this law",
+        "source": SKIN_SOURCE,
+        "patches": {},
+    }
+    for name, (key, what) in PATCHES.items():
+        h = float(sk[key])
+        d = np.linspace(0.0, h, n_table)
+        rows = []
+        for di in d:
+            ps = [float(tissue_pressure(di, h, {**sk, "E0": e})[0]) for e in E0_RANGE.values()]
+            st = min(1 + (di / h / sk["eps0"]) ** sk["n"], sk["stiffen_max"])
+            tang = sk["E0"] / h * (st + (sk["n"] * (di / h / sk["eps0"]) ** sk["n"] if st < sk["stiffen_max"] else 0))
+            rows.append([round(float(di), 5)] + [round(x, 1) for x in ps] + [round(float(tang), 0)])
+        out["patches"][name] = {
+            "what": what, "tissue_depth_to_bone_m": h,
+            "kw_Pa_per_m": {k: e / h for k, e in E0_RANGE.items()},
+            "kt_Pa_per_m": {k: e / 3 / h for k, e in E0_RANGE.items()},
+            "table_columns": ["d_m", "p_Pa_E0_low", "p_Pa_E0_default", "p_Pa_E0_high", "dp_dd_Pa_per_m_E0_default"],
+            "table": rows,
+        }
+    return out
+
+
 def layer_of(seg: str, n_loc: np.ndarray, sk: dict) -> np.ndarray:
     """The tissue layer under contact points on a segment's loft: thigh; shin front (within 45 deg of forward
     from the section's centre, a thin layer on bone) or calf."""

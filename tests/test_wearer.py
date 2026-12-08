@@ -353,3 +353,20 @@ def test_export_leg_skin_for_a_suit_designer(tmp_path):
     assert j["knee"]["axis"] == [0.0, 1.0, 0.0] or np.allclose(j["knee"]["axis"], [0, 1, 0])
     tx, tz = j["knee"]["translation_at_deg"]["120"]
     assert -30 < tz < -20  # mm: the tibia slides about 26 mm along the thigh by 120 deg
+
+
+def test_export_carries_the_skin_as_a_foundation_keyed_by_patch(tmp_path):
+    """manager-18/22: the cuff FEA used kw 3e7 Pa/m by hand; it should read the wearer sim's own tissue. Keyed by
+    body patch (a torso patch is a later row). kw = E0/h at small compression; at h the tissue is on bone."""
+    from anvil_motion.suit_run import SKIN, tissue_pressure
+    from anvil_motion.wearer.export import export
+    f = export("ansur2-male-p50", "right", ("thigh",), tmp_path, "mm")["contact_foundation"]
+    th = f["patches"]["thigh_band"]
+    assert th["tissue_depth_to_bone_m"] == SKIN["h_thigh"] == 0.038
+    assert th["kw_Pa_per_m"]["default"] == pytest.approx(20e3 / 0.038)
+    assert 2e5 < th["kw_Pa_per_m"]["low"] < th["kw_Pa_per_m"]["high"] < 3e6  # 10-150x under trial2's 3e7
+    assert th["kt_Pa_per_m"]["default"] == pytest.approx(th["kw_Pa_per_m"]["default"] / 3)
+    d, p = th["table"][-1][0], th["table"][-1][2]
+    assert d == pytest.approx(0.038) and p == pytest.approx(float(tissue_pressure(d, 0.038, SKIN)[0]), rel=1e-4)
+    assert th["table"][0][4] == pytest.approx(th["kw_Pa_per_m"]["default"], rel=1e-3)  # the tangent at d = 0 is kw
+    assert {"thigh_band", "calf", "shin_front"} <= set(f["patches"])

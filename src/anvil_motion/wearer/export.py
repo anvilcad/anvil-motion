@@ -12,6 +12,9 @@ joints.json next to them says how the segments move, in the same frame and units
   translates by (tx(phi), tz(phi)) in the thigh frame, quartics from OpenSim gait2392 (Yamaguchi & Zajac 1989),
   scaled to this thigh. About 26 mm along the thigh and 7 mm forward over 0-120 deg.
 - the ankle turns about the talocrural axis, the foot about the subtalar axis (gait2392's directions).
+- contact_foundation: the skin under a pad as an elastic foundation, keyed by body patch (suit_run.foundation):
+  kw/kt in Pa/m at small compression over E0's range, the depth to bone, and a pressure-depth table to it. SI,
+  whatever --units says.
 """
 
 from __future__ import annotations
@@ -42,6 +45,15 @@ def _frame(body, side: str, units: float):
         a = np.asarray(a, float)
         return a if s > 0 else np.array([-a[0], a[1], -a[2]])
     return pt, ax, s
+
+
+def _foundation() -> dict:
+    from ..suit_run import foundation
+    f = foundation()
+    f["cross_check"] = ("Sun 2023 measured whole-cuff stiffness on the leg (strap and pad included): 188-10835 N/m "
+                        "per axis, about 3e3-1.5e5 Pa/m over trial2's cuff pad (707 cm2 [est]); softer than kw "
+                        "here, as a strap in series would make it")
+    return f
 
 
 def export(profile="ansur2-male-p50", side: str = "r", segments=("thigh", "shank", "foot"), out: str | Path = ".",
@@ -94,6 +106,7 @@ def export(profile="ansur2-male-p50", side: str = "r", segments=("thigh", "shank
         "subtalar": {"centre": pt(body.landmarks[f"sub_{side}"]).tolist(), "axis": ax(J[f"subtalar_{side}"].axis).tolist(),
                      "moves": "the foot (and shoe) turns about 'axis' through 'centre' (+ = inversion)",
                      "range_deg": [float(np.degrees(v)) for v in J[f"subtalar_{side}"].range]},
+        "contact_foundation": _foundation(),
         "accuracy": "ellipse lofts fitted to ANSUR II circumferences at their handbook landmarks: about +-5 mm; no "
                     "kneecap, hamstring groove or calf asymmetry; the shoe is trial2's low-top trainer envelope, scaled",
         "assumptions": body.assumptions,
