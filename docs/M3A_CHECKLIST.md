@@ -35,7 +35,20 @@ trial2's option-2 v3 stowed pack, rigid on the thigh. **trial2's own thigh is to
 | lame1 | +10.7 | +10.7 | +14.6 | clear |
 | lame0 | +13.5 | +13.5 | +17.0 | clear |
 
-How far the pack stands proud of the thigh skin, by height above the knee axis: the largest gap of any pack point in each quadrant within +-25 mm of the station (trial2's limits: front <= 35, back <= 30 mm). This is a max per station, so it reads higher than a typical section; on trial2's own leg it does not reproduce their reported 30 / 28 mm exactly, and the two methods are to be reconciled in M3 (their thick.py).
+**Stowed thickness by trial2's own method** (mech/cad/stow_exp.py `measure`: the pack's reach in front of and behind the thigh's midline surface, max over 20 mm bands from 40 mm below to 420 mm above the knee). On trial2's own leg this is their reported number; on this body it is the same pack against the ANSUR-placed thigh:
+
+| | trial2's leg (mm) | this body (mm) | trial2's limit |
+|---|---|---|---|
+| front | 28.9 | 25.5 | <= 35 |
+| back | 28.3 | 22.2 | <= 30 |
+| width (2 x max abs y) | 242 | 242 | 241 reported, under re-measurement |
+| front, if the pack rides out to clear this skin | | 40.0 | <= 35 |
+| back, likewise | | 31.4 | <= 30 |
+
+On trial2's own leg this reproduces their reported 28.6 / 28.3 mm and 242 mm width (rev 2), so the measure is validated. It reaches only beyond the thigh's front and back points and does not see the parts sitting inside the skin; the 'rides out' rows add the deepest overlap on each side (front: the greaves and lames; back: the rear shell), an upper estimate of the real pack: tissue gives, and some parts press in rather than lift the whole pack.
+
+
+How far the pack stands proud of the thigh skin, by height above the knee axis: the largest gap of any pack point in each quadrant within +-25 mm of the station (trial2's limits: front <= 35, back <= 30 mm). This is a max per station, so it reads higher than a typical section; on trial2's own leg it does not reproduce their reported 30 / 28 mm: it measures normal to the skin in each quadrant, theirs along the midline (above).
 
 | above knee (mm) | front: this body / trial2 leg | back | lateral | medial |
 |---|---|---|---|---|

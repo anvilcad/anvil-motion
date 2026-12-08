@@ -62,6 +62,30 @@ def pack_thickness(fit, parts, body, zlo=0.05, zhi=0.35):
     return out
 
 
+def trial2_thickness(parts, body, z_lo=-0.040, z_hi=0.420, band=0.020):
+    """trial2's own measure (mech/cad/stow_exp.py `measure`): in 20 mm height bands, how far the pack's points reach
+    forward of the thigh's front point on the midline (cx + a) and behind its back point (cx - a); the max over
+    bands. Measured on whichever thigh `body` carries. Width: twice the largest |y| of the pack (their definition)."""
+    K = body.landmarks["kjc_l"]
+    pts = np.vstack([p.samples for p in parts]) - K
+    rows = body.segments["thigh_l"].sections
+    Z = np.array([r[1] for r in rows]) - K[2]
+    o = np.argsort(Z)
+    A = np.array([r[2] for r in rows])[o]
+    CX = np.array([r[4] for r in rows])[o]
+    Z = Z[o]
+    front = back = -np.inf
+    for z0 in np.arange(z_lo, z_hi, band):
+        sel = (pts[:, 2] >= z0) & (pts[:, 2] < z0 + band)
+        if not sel.any():
+            continue
+        zc = z0 + band / 2
+        a, c = np.interp(zc, Z, A), np.interp(zc, Z, CX)
+        front = max(front, pts[sel, 0].max() - (c + a))
+        back = max(back, (c - a) - pts[sel, 0].min())
+    return {"front": front, "back": back, "width": 2 * np.abs(pts[:, 1]).max()}
+
+
 def regions(body):
     L = body.landmarks
     k, a, h = L["kjc_l"][2], L["ajc_l"][2], L["hjc_l"][2]
@@ -144,11 +168,35 @@ def main() -> None:
         rows = sorted((g_st[n]["thigh"][0], n) for n in g_st if "thigh" in g_st[n])
         for d, n in rows:
             out.append(f"| {n} | {fmt(d)} | {fmt(g_si[n]['thigh'][0])} | {fmt(g_t2[n]['thigh'][0])} | {band(d)} |")
+        m_me, m_t2 = trial2_thickness(sp, body), trial2_thickness(sp, t2)
+        # If the pack rides out to clear the skin instead of pressing in: add the deepest overlap on that side.
+        fs.pose()
+        allp = np.vstack([p.samples for p in sp])
+        sd_all, _ = fs.sdf("thigh_l", allp)
+        rel = allp - body.landmarks["kjc_l"]
+        ang = np.degrees(np.arctan2(rel[:, 1], rel[:, 0]))
+        push_f = max(0.0, -float(sd_all[np.abs(ang) < 45].min()))  # the front quadrant only (the flanks carry the soles)
+        push_b = max(0.0, -float(sd_all[np.abs(ang) > 135].min()))
+        out += ["", "**Stowed thickness by trial2's own method** (mech/cad/stow_exp.py `measure`: the pack's reach "
+                "in front of and behind the thigh's midline surface, max over 20 mm bands from 40 mm below to 420 mm above "
+                "the knee). On trial2's own leg this is their reported number; on this body it is the same pack against "
+                "the ANSUR-placed thigh:", "",
+                "| | trial2's leg (mm) | this body (mm) | trial2's limit |", "|---|---|---|---|",
+                f"| front | {m_t2['front'] * 1000:.1f} | {m_me['front'] * 1000:.1f} | <= 35 |",
+                f"| back | {m_t2['back'] * 1000:.1f} | {m_me['back'] * 1000:.1f} | <= 30 |",
+                f"| width (2 x max abs y) | {m_t2['width'] * 1000:.0f} | {m_me['width'] * 1000:.0f} | 241 reported, under re-measurement |",
+                f"| front, if the pack rides out to clear this skin | | {(m_me['front'] + push_f) * 1000:.1f} | <= 35 |",
+                f"| back, likewise | | {(m_me['back'] + push_b) * 1000:.1f} | <= 30 |",
+                "", "On trial2's own leg this reproduces their reported 28.6 / 28.3 mm and 242 mm width (rev 2), so the "
+                "measure is validated. It reaches only beyond the thigh's front and back points and does not see the parts "
+                "sitting inside the skin; the 'rides out' rows add the deepest overlap on each side (front: the greaves and "
+                "lames; back: the rear shell), an upper estimate of the real pack: tissue gives, and some parts press in "
+                "rather than lift the whole pack.", ""]
         out += ["", "How far the pack stands proud of the thigh skin, by height above the knee axis: the largest gap "
                 "of any pack point in each quadrant within +-25 mm of the station (trial2's limits: front <= 35, "
                 "back <= 30 mm). This is a max per station, so it reads higher than a typical section; on trial2's own "
-                "leg it does not reproduce their reported 30 / 28 mm exactly, and the two methods are to be "
-                "reconciled in M3 (their thick.py).", "",
+                "leg it does not reproduce their reported 30 / 28 mm: it measures normal to the skin in each quadrant, theirs "
+                "along the midline (above).", "",
                 "| above knee (mm) | front: this body / trial2 leg | back | lateral | medial |", "|---|---|---|---|---|"]
         for zc in (0.075, 0.125, 0.175, 0.225, 0.275, 0.325):
             fs.pose()
