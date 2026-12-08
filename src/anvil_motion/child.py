@@ -34,6 +34,11 @@ def child_main(conn) -> None:
     # Import everything heavy BEFORE taking a job: this process waits warm, as the spare.
     from . import assembly, run, study  # noqa: F401
     import mujoco  # noqa: F401
+    # The wearer's clip playback splines and filters with scipy: imported cold at the first frame, that
+    # was 0.8 s of the 0.9 s from run.start to first frame (measured 2026-12-08).
+    import scipy.interpolate  # noqa: F401
+    import scipy.signal  # noqa: F401
+    from . import wearer_drive  # noqa: F401
     import ruamel.yaml  # noqa: F401  (before cantera on CPython 3.14)
     try:
         import cantera  # noqa: F401

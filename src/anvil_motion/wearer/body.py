@@ -37,8 +37,8 @@ def _data(name: str) -> dict:
     return json.loads((DATA / name).read_text())
 
 
-def deleva(seg: str) -> dict:
-    return _data("deleva_male.json")["segments"][seg]
+def deleva(seg: str, sex: str = "male") -> dict:
+    return _data(f"deleva_{sex}.json")["segments"][seg]
 
 
 def _os(v) -> np.ndarray:
@@ -230,8 +230,10 @@ def build(profile: Profile, sole: float = 0.030) -> BodyDef:
     segs: dict[str, Segment] = {}
     joints: list[Joint] = []
 
+    sex = P.sex
+
     def inertia(name: str, length: float, mass: float, long_axis: str = "z") -> np.ndarray:
-        r = deleva(name)
+        r = deleva(name, sex)
         sag, trans, lng = (mass * (r[k] * length) ** 2 for k in ("r_sag", "r_trans", "r_long"))
         # de Leva: sagittal = about the antero-posterior axis, transverse = about the medio-lateral axis.
         if long_axis == "z":
@@ -240,12 +242,12 @@ def build(profile: Profile, sole: float = 0.030) -> BodyDef:
 
     def seg_line(name: str, parent: str | None, origin, p0, p1, table: str, long_axis="z") -> Segment:
         """A segment whose de Leva endpoints are p0 -> p1 (world)."""
-        r = deleva(table)
+        r = deleva(table, sex)
         p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
         Lg = float(np.linalg.norm(p1 - p0))
         m = r["mass"] * M
         s = Segment(name, parent, np.asarray(origin, float), m, p0 + r["com"] * (p1 - p0),
-                    inertia(table, Lg, m, long_axis), source=f"de Leva 1996 {table} ({r['endpoints']})")
+                    inertia(table, Lg, m, long_axis), source=f"de Leva 1996 {sex} {table} ({r['endpoints']})")
         segs[name] = s
         return s
 
@@ -289,7 +291,7 @@ def build(profile: Profile, sole: float = 0.030) -> BodyDef:
         heel = ajc + np.array([-heel_off, 0, 0])
         heel[2] = s0
         toe = heel + np.array([foot_len, 0, 0])
-        fr = deleva("Foot")
+        fr = deleva("Foot", sex)
         m_foot = fr["mass"] * M
         com_foot = heel + fr["com"] * (toe - heel)
         sub = ajc + P_(talus_off)

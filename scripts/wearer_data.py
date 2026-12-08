@@ -1,11 +1,12 @@
 """Regenerate the wearer's shipped data from its public sources (not run by the tests).
 
     uv run python scripts/wearer_data.py --osim gait2392_thelen2003muscle.osim \
-        --ansur ANSUR_II_MALE_Public.csv --deleva BSPmale_ZdeLeva.txt
+        --ansur ANSUR_II_MALE_Public.csv --deleva BSPmale_ZdeLeva.txt --deleva-female BSPfemale_ZdeLeva.txt
 
 Writes src/anvil_motion/wearer/data/:
   gait2392.json         knee splines, foot axes and offsets (OpenSim gait2392, CC-BY 3.0)
   deleva_male.json      de Leva 1996 male table (BMClab CC-BY-4.0 transcription)
+  deleva_female.json    the female table, from the same source
   profiles/ansur2-male-p{5,50,95}.json   percentiles of the ANSUR II measurements we use
 
 Only derived numbers are shipped, never the ANSUR CSV: its licence is not stated on the public page.
@@ -73,7 +74,7 @@ def gait2392(osim: Path) -> dict:
     return out
 
 
-def deleva(txt: Path) -> dict:
+def deleva(txt: Path, sex: str = "male") -> dict:
     rows = {}
     with open(txt) as fh:
         hdr = fh.readline()
@@ -81,10 +82,10 @@ def deleva(txt: Path) -> dict:
             p = line.rstrip("\n").split("\t")
             if len(p) < 7:
                 continue
-            rows[p[0]] = {"endpoints": p[1], "mass": float(p[2]), "com": float(p[3]),
+            rows[p[0]] = {"endpoints": p[1].strip(), "mass": float(p[2]), "com": float(p[3]),
                           "r_sag": float(p[4]), "r_trans": float(p[5]), "r_long": float(p[6])}
-    return {"source": "de Leva 1996, J Biomech 29(9):1223-1230, Table 4 (male), via the BMClab transcription "
-                      "github.com/demotu/BMC data/BSPmale_ZdeLeva.txt (CC-BY-4.0)",
+    return {"source": f"de Leva 1996, J Biomech 29(9):1223-1230, Table 4 ({sex}), via the BMClab transcription "
+                      f"github.com/demotu/BMC data/BSP{sex}_ZdeLeva.txt (CC-BY-4.0)",
             "columns": "mass: fraction of body mass; com: fraction of the endpoint length from the first "
                        "endpoint; r_*: radius of gyration as a fraction of the endpoint length",
             "header": hdr.strip(), "segments": rows}
@@ -117,10 +118,12 @@ def main() -> None:
     ap.add_argument("--osim", type=Path, required=True)
     ap.add_argument("--ansur", type=Path, required=True)
     ap.add_argument("--deleva", type=Path, required=True)
+    ap.add_argument("--deleva-female", type=Path, required=True)
     a = ap.parse_args()
     (OUT / "profiles").mkdir(parents=True, exist_ok=True)
     (OUT / "gait2392.json").write_text(json.dumps(gait2392(a.osim), indent=1) + "\n")
     (OUT / "deleva_male.json").write_text(json.dumps(deleva(a.deleva), indent=1) + "\n")
+    (OUT / "deleva_female.json").write_text(json.dumps(deleva(a.deleva_female, "female"), indent=1) + "\n")
     for p in profiles(a.ansur):
         (OUT / "profiles" / f"{p['id']}.json").write_text(json.dumps(p, indent=1) + "\n")
     print(f"wrote {OUT}")

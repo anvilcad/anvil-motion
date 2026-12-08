@@ -135,7 +135,11 @@ reaction.
 | Retargeted knee / ankle centres against the markers | 8-15 / 13-45 mm RMS | 20 / 50 mm |
 | CMU squat depth against Hemmerich 2006 (heels-up, 157 ± 6°) | 150° | within 2 SD |
 | Playback speed, body + 20 parts (load 15) | 1.47x real time | 1x |
-| run.start to first frame, live | 0.90-0.93 s | 1 s |
+| run.start to first frame, live | 0.90-0.93 s before the fix below | 1 s |
+
+Of that first-frame time, 0.8 s was the run process importing scipy cold for the clip's spline. The warm
+spare process now imports it while it waits. What remains: assembly.load 40-58 ms (in the parent and again
+in the run process), driver start 17-31 ms, and the first exchange.
 
 The vertical force alone cannot tell a good mass distribution from a bad one: a pelvis point mass passes
 it too. That is why the fore-aft row exists.
@@ -212,8 +216,9 @@ anvil-motion run examples/servo-arm.json --study hold # one run: checks and requ
   arrives with the suit's sole (M3).
 - **Camargo et al. 2021 (CC BY) is not used.** Mendeley now serves a Cloudflare challenge to scripts, and
   it is not worked around.
-- **The male de Leva table is used for every subject**, including two Reznick subjects (59 and 77 kg,
-  short legs) who may be female.
+- **de Leva's table follows the recorded sex.** Reznick's AB02, AB03 and AB05 are female (ParticipantDetails)
+  and use the female table. The proof cannot tell the tables apart: switching moved every number by at
+  most 0.001 BW.
 - **Suit backlash is not simulated** (clearance is reported, not modelled; the trial2 criterion is
   ≤ 1 mm at mid-shin).
 - **trial2's clearance numbers** (-4.5 / 4.7 mm) are reproduced only on trial2's own leg geometry.

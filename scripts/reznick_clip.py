@@ -48,7 +48,8 @@ ASSUMPTIONS = [
     "the knee plane (PiG's value below 25 deg of knee flexion)",
     "ankle = PiG dorsiflexion on the talocrural axis; subtalar and MTP at 0",
     "no upper-body markers: trunk kept upright (lumbar cancels pelvic tilt and obliquity), arms still",
-    "body: ANSUR p50 scaled to the subject's measured thigh and shank",
+    "body: ANSUR p50 lengths scaled to the subject's measured thigh and shank; de Leva's table for the "
+    "subject's recorded sex",
     "mass from the mean vertical force / g over the subject's level treadmill trial"]
 CITATION = ("E. Reznick, K. Embry, R. Neuman, E. Bolivar, N. Fey, R. Gregg, Human lower-limb kinematics and "
             "kinetics during continuously varying locomotion, Sci Data 2021")
@@ -138,7 +139,12 @@ def subject(part: str) -> dict:
     mk = _markers(z)
     F = _forces(z, len(mk["RASI"]))
     r = retarget(z, mk)
-    return {"mass": float(np.nanmean(F[:, 2]) / G),
+    # Sex from Normalized.mat's ParticipantDetails (1 = female, 2 = male, per the dataset README), read by
+    # range request into participant_details.json: it picks de Leva's table.
+    import json
+    det = json.loads((RAW / "participant_details.json").read_text())[part]
+    sex = {1: "female", 2: "male"}[int(det[1][1][0])]
+    return {"sex": sex, "mass": float(np.nanmean(F[:, 2]) / G),
             "thigh": float(np.nanmedian([np.linalg.norm(r["hjc"][s] - r["kjc"][s], axis=1) for s in "lr"])),
             "shank": float(np.nanmedian([np.linalg.norm(r["kjc"][s] - r["ajc"][s], axis=1) for s in "lr"])),
             "hy": r["hy"], "PW": r["PW"], "PD": r["PD"]}
@@ -148,7 +154,7 @@ def _save(part, sub, z_r, sl, cid, task, F, extra: dict) -> Path:
     J = z_r["J"]
     chans = sorted(J)
     Q = np.stack([J[c][sl] for c in chans], axis=1)
-    prof = {"id": f"reznick-{part}", "base": "ansur2-male-p50", "mass": round(sub["mass"], 2),
+    prof = {"id": f"reznick-{part}", "base": "ansur2-male-p50", "mass": round(sub["mass"], 2), "sex": sub["sex"],
             "mm": {**_profile_mm(sub["thigh"], sub["shank"]), "hjc_separation": round(2 * sub["hy"], 1)}}
     meta = {"id": cid, "task": task, "dataset": "Reznick et al. 2021, Sci Data 8:282, Streaming.mat (figshare 14558181)",
             "licence": "CC0", "citation": CITATION, "subject": part, "frames": [int(sl.start), int(sl.stop)],
