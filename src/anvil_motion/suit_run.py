@@ -85,6 +85,28 @@ def static_notes(cfg: dict) -> list[str]:
     return out
 
 
+def tissue_pressure(depth, h, sk: dict, foam_t: float = 0.0, foam_E: float = 1.0):
+    """Static contact pressure (Pa) at depth (m) into a tissue layer h (m): (p, series stiffness Pa/m or None,
+    the tissue's stiffening factor). The one law the contact and the heat map (heatmap.py) both use."""
+    depth, h = np.asarray(depth, float), np.asarray(h, float)
+    stiff = np.minimum(1 + (depth / h / sk["eps0"]) ** sk["n"], sk["stiffen_max"])
+    if foam_t > 0:
+        # foam and tissue in series: the depth splits between them in proportion to their compliances (t/E for
+        # the foam, h/(E0 stiff) for the tissue; the tissue's stiffening is taken at the whole depth, a
+        # conservative simplification)
+        k_ser = 1.0 / (foam_t / foam_E + h / (sk["E0"] * stiff))  # Pa per m of depth
+        return k_ser * depth, k_ser, stiff
+    return sk["E0"] * depth / h * stiff, None, stiff
+
+
+def layer_of(seg: str, n_loc: np.ndarray, sk: dict) -> np.ndarray:
+    """The tissue layer under contact points on a segment's loft: thigh; shin front (within 45 deg of forward
+    from the section's centre, a thin layer on bone) or calf."""
+    if seg.startswith("thigh"):
+        return np.full(len(n_loc), sk["h_thigh"])
+    return np.where(n_loc[:, 0] > np.cos(np.radians(45)), sk["h_shin"], sk["h_calf"])
+
+
 def _rotvec(R: np.ndarray) -> np.ndarray:
     q = np.zeros(4)
     mujoco.mju_mat2Quat(q, R.reshape(-1))
@@ -289,23 +311,10 @@ class SuitDriver:
                     continue
                 w, loc, depth, n_loc = w[hit], loc[hit], -sd[hit], n_all[hit]
                 n = (Rs @ n_loc.T).T
-                if seg.startswith("thigh"):
-                    h = np.full(len(depth), sk["h_thigh"])
-                else:
-                    # the shin front (within 45 deg of forward from the section's centre) is a thin layer on bone
-                    h = np.where(n_loc[:, 0] > np.cos(np.radians(45)), sk["h_shin"], sk["h_calf"])
+                h = layer_of(seg, n_loc, sk)
                 ramp = min(1.0, float(d.time) / sk["ramp"]) if sk["ramp"] > 0 else 1.0
-                if foam_t > 0:
-                    # foam and tissue in series: the depth splits between them in proportion to their
-                    # compliances (t/E for the foam, h/(E0 stiff) for the tissue; the tissue's stiffening is
-                    # taken at the whole depth, a conservative simplification)
-                    stiff = np.minimum(1 + (depth / h / sk["eps0"]) ** sk["n"], sk["stiffen_max"])
-                    k_ser = 1.0 / (foam_t / foam_E + h / (sk["E0"] * stiff))  # Pa per m of depth
-                    pk = ramp * k_ser * depth
-                else:
-                    eps = depth / h
-                    stiff = np.minimum(1 + (eps / sk["eps0"]) ** sk["n"], sk["stiffen_max"])
-                    pk = ramp * sk["E0"] * eps * stiff
+                p_static, k_ser, stiff = tissue_pressure(depth, h, sk, foam_t, foam_E)
+                pk = ramp * p_static
                 # damping on the approach speed (suit point against skin point), along the normal
                 vs = np.zeros(6)
                 mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, sb, vs, 0)

@@ -9,6 +9,8 @@ Section rows:
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import numpy as np
 
 N_AROUND = 32
@@ -46,6 +48,25 @@ def loft(rows: list, n: int = N_AROUND) -> tuple[np.ndarray, np.ndarray]:
     if signed_volume(V, F) < 0:
         F = F[:, ::-1].copy()
     return V, F
+
+
+MESH_DZ = 0.010  # m: wearer.get's and the heat map's ring spacing (the lofts have 2-4 rows a segment)
+
+
+def densify(rows: list, dz: float = MESH_DZ) -> list:
+    """The same loft with "z" rows added between the given ones every dz or less. The surface is unchanged: a ring
+    point is linear in (z, a, b, cx, cy), which is exactly how section_sdf interpolates; only the mesh gets fine
+    enough to colour per vertex (a cuff band fell between the thigh's 4 rows). "x" rows (the shoe) are kept as
+    they are."""
+    if not rows or any(r[0] != "z" for r in rows):
+        return list(rows)
+    out = [rows[0]]
+    for r0, r1 in pairwise(rows):
+        k = max(1, int(np.ceil(abs(r1[1] - r0[1]) / dz)))
+        for j in range(1, k + 1):
+            f = j / k
+            out.append(("z",) + tuple(float(a + f * (b - a)) for a, b in zip(r0[1:], r1[1:])))
+    return out
 
 
 def signed_volume(V: np.ndarray, F: np.ndarray) -> float:

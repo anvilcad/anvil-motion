@@ -96,6 +96,7 @@ class Service:
             "run.resume": self.run_resume,
             "run.stop": self.run_stop,
             "run.seek": self.run_seek,
+            "run.heatmap": self.run_heatmap,
             "run.play": self.run_play,
             "run.input": self.run_input,
             "run.step": self.run_step,
@@ -549,7 +550,7 @@ class Service:
         their meshes in the segment frame, joints with ranges and sources, mount sites, and the assumptions
         every result made with it carries."""
         from .wearer import ProfileError, build, load
-        from .wearer.loft import loft
+        from .wearer.loft import densify, loft
         if profile is None:
             profile = (self.s.wearer or {}).get("profile", "ansur2-male-p50")
         try:
@@ -562,7 +563,7 @@ class Service:
             d["id"] = "wearer." + s.name
             d["parent"] = "wearer." + s.parent if s.parent else None
             if meshes and s.sections:
-                V, F = loft(s.sections)
+                V, F = loft(densify(s.sections))  # rings every 10 mm: run.heatmap colours these vertices
                 d["mesh"] = {"vertices": (V - s.origin).round(5).tolist(), "triangles": F.tolist()}
             segs.append(d)
         suit_out = None
@@ -822,6 +823,9 @@ class Service:
         handle = RunHandle(self, sess, run_id, proc, conn, opts)
         entry = {"run": handle, "session": sess, "result": None, "study": (st or {}).get("id"),
                  "conditions": conditions or [], "runs_dir": runs_dir}
+        bb = getattr(built, "built", built)
+        if getattr(bb, "wearer", None) is not None and getattr(bb, "suit", None):
+            entry["heat_src"] = (bb.wearer, bb.suit)  # run.heatmap builds its tables from these on first use
         self.runs[run_id] = entry
 
         async def go():
@@ -988,6 +992,47 @@ class Service:
                 return None
             res["_poses"] = load_poses(f)
         return res
+
+    async def run_heatmap(self, run_id: str, t: float | None = None, part: str | None = None,
+                          quantity: str = "gap") -> dict:
+        """Per-vertex gap (m, - inside) or pressure (Pa) between the suit and the skin at one moment (CR-motion-4
+        5.1), on request, not streamed. A finished run: the recorded frame run.seek would show for t. A paused run:
+        its state now (t ignored). part: "suit.<id>" or "wearer.<segment>"; null gives every suit part and the
+        segments it touches. Values follow wearer.get's mesh vertex order for that part. Definitions: heatmap.py."""
+        import numpy as np
+        e = self.runs.get(run_id)
+        if e is None:
+            raise RpcError("validation", f"no run {run_id!r} in this session")
+        if "heat_src" not in e:
+            raise RpcError("validation", f"run {run_id} has no wearer with a suit: nothing to map")
+        if quantity not in ("gap", "pressure"):
+            raise RpcError("validation", "quantity is gap or pressure")
+        if e["result"] is None:
+            try:
+                cur = await e["run"].cmd("poses", {})
+            except RunError as err:
+                raise RpcError(err.kind, str(err)) from err
+            t_used, poses = cur["t"], cur["poses"]
+        else:
+            res = self._poses_of(run_id)
+            if res is None:
+                raise RpcError("validation", f"run {run_id} has no recorded poses in this session")
+            insts, P, ts = res["_poses"]
+            k = int(np.clip(np.searchsorted(ts, t if t is not None else float(ts[-1])), 0, len(ts) - 1))
+            row = np.asarray(P[k], float)
+            t_used = float(ts[k])
+            poses = {i: (row[7 * n:7 * n + 3], row[7 * n + 3:7 * n + 7]) for n, i in enumerate(insts)}
+
+        def go():
+            from .heatmap import HeatMap
+            if "heat" not in e:
+                e["heat"] = HeatMap(*e["heat_src"])
+            return e["heat"].evaluate(poses, part, quantity)
+        try:
+            parts = await asyncio.to_thread(go)
+        except KeyError as err:
+            raise RpcError("validation", str(err.args[0])) from err
+        return {"t": t_used, "parts": parts}
 
     async def run_seek(self, run_id: str, t: float) -> dict:
         import numpy as np
@@ -1340,7 +1385,7 @@ CONTRACT_REV = "r82"
 FEATURES = {
     "seats.stable_ids", "seat.suggest", "seat.clearance", "bonds", "threads", "fasteners", "end_play",
     "overlap_screen", "run.render", "render.captions", "render.floor", "prescribe", "tables",
-    "wearer", "wearer.clips", "wearer.motion", "wearer.grab_paused", "wearer.stream", "wearer.suit", "wearer.suits", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
+    "wearer", "wearer.clips", "wearer.motion", "wearer.grab_paused", "wearer.stream", "wearer.suit", "wearer.suits", "wearer.heatmap", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
     "runs.list", "runs.prune", "run.record_shapes", "motion.status.starting", "child_process_runs",
 }
 

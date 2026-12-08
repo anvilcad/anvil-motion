@@ -310,3 +310,51 @@ def test_a_suit_driven_into_the_leg_fails_the_run(stiffness):
     pack = next(p for p in ch["parts"] if p["part"] == "pack")
     assert pack["depth"] > pack["layer"] and 2.0 < pack["t"] < 3.0
     assert pack["deepest"]["depth"] >= pack["depth"]
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(TRIAL2_STL), reason="trial2's STLs are not on this machine")
+def test_heatmap_at_one_moment_of_a_finished_and_a_paused_run(tmp_path):
+    """anvil-d6 (CR 5.1): per-vertex gap and pressure on request for one frame, in wearer.get's vertex order."""
+    import time as _t
+
+    from anvil_motion.server import Service
+
+    async def go():
+        S = Service()
+        await S.wearer_set("ansur2-male-p50", suit="trial2-o2")
+        S.s.runs_dir = tmp_path  # recorded poses, as a project session has
+        g = await S.wearer_get()
+        st = {"id": "walk", "kind": "motion", "time": {"end": "1 s", "dt": "1 ms"}, "wearer": {"motion": {"clip": CLIP}}}
+        r = await S.run_start(study=st, realtime=False)
+        rid = r["run_id"]
+        while S.runs[rid]["result"] is None:
+            await asyncio.sleep(0.1)
+        t0 = _t.perf_counter()
+        gap = await S.run_heatmap(rid, t=0.8)
+        cold = _t.perf_counter() - t0
+        t0 = _t.perf_counter()
+        pr = await S.run_heatmap(rid, t=0.8, quantity="pressure")
+        warm = _t.perf_counter() - t0
+        one = await S.run_heatmap(rid, t=0.8, part="wearer.thigh_l", quantity="pressure")
+        # a paused run: its state now
+        r2 = await S.run_start(study={**st, "time": {"end": "3 s", "dt": "1 ms"}}, realtime=True, interactive=True)
+        await asyncio.sleep(1.2)
+        await S.run_pause(r2["run_id"])
+        paused = await S.run_heatmap(r2["run_id"], quantity="pressure")
+        await S.run_stop(r2["run_id"])
+        return g, gap, pr, one, paused, cold, warm
+    g, gap, pr, one, paused, cold, warm = asyncio.run(go())
+    nverts = {p["id"]: len(p["mesh"]["vertices"]) for p in g["suit"]}
+    nverts.update({s["id"]: len(s["mesh"]["vertices"]) for s in g["segments"] if "mesh" in s})
+    for p in gap["parts"] + pr["parts"]:
+        assert len(p["values"]) == nverts[p["id"]], p["id"]
+    G = {p["id"]: np.array(p["values"]) for p in gap["parts"]}
+    P = {p["id"]: np.array(p["values"]) for p in pr["parts"]}
+    assert abs(gap["t"] - 0.8) < 0.01
+    assert -0.020 < G["suit.cuff"].min() < -0.003  # the cuff sits about 9 mm into this thigh (the walk test)
+    assert 1e3 < P["suit.cuff"].max() < 60e3 and P["wearer.thigh_l"].max() > 0
+    assert (P["suit.cuff"][G["suit.cuff"] > 0] == 0).all()
+    assert G["wearer.thigh_l"].min() > -0.030  # negative only where the suit is in the skin (a hip vertex was -188 mm)
+    assert [p["id"] for p in one["parts"]] == ["wearer.thigh_l"]
+    assert paused["t"] > 0.5 and any(np.max(p["values"]) > 0 for p in paused["parts"])
+    assert warm < 0.5, (cold, warm)

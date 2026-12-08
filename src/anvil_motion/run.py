@@ -506,6 +506,14 @@ class Run:
         self._pause.set()
         return n
 
+    def current_poses(self) -> dict:
+        """Every body's pose now, on a paused run (run.heatmap): {instance: [pos, quat]}."""
+        if self.state != "paused":
+            raise RunError("the run is computing: pause it, or wait for it to finish", "validation")
+        m, d = self._md
+        return {"t": float(d.time),
+                "poses": {k: [d.xpos[bid].tolist(), d.xquat[bid].tolist()] for k, bid in self.built.body_of.items()}}
+
     def drag_paused(self, args: dict) -> dict:
         """A pull while paused (CR-motion-4 5.1, grab-a-joint), on this run's own state. A wearer segment moves
         only the body's joints (its root and the suit stay); an instance moves only the suit. The body keeps
