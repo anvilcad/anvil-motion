@@ -118,7 +118,11 @@ class SuitDriver:
         self.near = {(pid, seg): np.arange(0) for pid in self.parts for seg in ("thigh_l", "shank_l")}
         self.cf = {pid: np.zeros(3) for pid in self.parts}
         self.cp = {pid: 0.0 for pid in self.parts}
-        self.notes.append(f"suit-skin contact on bare skin: p = E0 (d/h)(1 + (d/({self.skin['eps0']} h))^2), "
+        foam = self.skin.get("foam")
+        if foam:
+            self.notes.append(f"foam layer: {float(foam['thickness']) * 1e3:g} mm at E {float(foam['E']) / 1e3:g} kPa "
+                              f"({foam.get('source', 'no source given')}), in series with the tissue")
+        self.notes.append(f"suit-skin contact on {'foam over skin' if foam else 'bare skin'}: p = E0 (d/h)(1 + (d/({self.skin['eps0']} h))^2), "
                           f"E0 {self.skin['E0'] / 1e3:g} kPa, h thigh {self.skin['h_thigh'] * 1e3:g} / calf "
                           f"{self.skin['h_calf'] * 1e3:g} / shin front {self.skin['h_shin'] * 1e3:g} mm, damping "
                           f"{self.skin['zeta']} of critical, ramped in over {self.skin['ramp']} s ({SKIN_SOURCE})")
@@ -205,6 +209,8 @@ class SuitDriver:
     def _contact(self) -> None:
         """Penalty contact between each suit part and the thigh and shank skin, on the lofts' exact distance."""
         m, d, sk = self.m, self.d, self.skin
+        foam = sk.get("foam") or {}
+        foam_t, foam_E = float(foam.get("thickness", 0.0)), float(foam.get("E", 1.0))
         if self.step_no % CONTACT_EVERY and getattr(self, "_held", None):
             for bid, sb, pos_unused, F, T in self._held:
                 bid_pos = d.xpos[bid]
@@ -236,6 +242,7 @@ class SuitDriver:
                 w = (R @ (pts0[idx] - p["frame_origin"]).T).T + pos
                 loc = (Rs.T @ (w - ps).T).T + o
                 sd, n_all = section_sdf(rows, loc, normals=True)
+                sd = sd - foam_t  # with a foam layer, contact starts at the foam's surface
                 hit = sd < 0
                 if not hit.any():
                     continue
@@ -246,10 +253,18 @@ class SuitDriver:
                 else:
                     # the shin front (within 45 deg of forward from the section's centre) is a thin layer on bone
                     h = np.where(n_loc[:, 0] > np.cos(np.radians(45)), sk["h_shin"], sk["h_calf"])
-                eps = depth / h
-                stiff = np.minimum(1 + (eps / sk["eps0"]) ** sk["n"], sk["stiffen_max"])
                 ramp = min(1.0, float(d.time) / sk["ramp"]) if sk["ramp"] > 0 else 1.0
-                pk = ramp * sk["E0"] * eps * stiff
+                if foam_t > 0:
+                    # foam and tissue in series: the depth splits between them in proportion to their
+                    # compliances (t/E for the foam, h/(E0 stiff) for the tissue; the tissue's stiffening is
+                    # taken at the whole depth, a conservative simplification)
+                    stiff = np.minimum(1 + (depth / h / sk["eps0"]) ** sk["n"], sk["stiffen_max"])
+                    k_ser = 1.0 / (foam_t / foam_E + h / (sk["E0"] * stiff))  # Pa per m of depth
+                    pk = ramp * k_ser * depth
+                else:
+                    eps = depth / h
+                    stiff = np.minimum(1 + (eps / sk["eps0"]) ** sk["n"], sk["stiffen_max"])
+                    pk = ramp * sk["E0"] * eps * stiff
                 # damping on the approach speed (suit point against skin point), along the normal
                 vs = np.zeros(6)
                 mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, sb, vs, 0)
@@ -257,7 +272,7 @@ class SuitDriver:
                 v_skin = vs[3:] + np.cross(vs[:3], w - ps)
                 closing = -np.einsum("ij,ij->i", v_suit - v_skin, n)  # > 0: moving into the skin
                 # critical damping for this patch: k = sum(dp/dd * area), m = the part's mass
-                k_eff = float((ramp * sk["E0"] / h * stiff * area).sum())
+                k_eff = float((ramp * (k_ser if foam_t > 0 else sk["E0"] / h * stiff) * area).sum())
                 c_eff = 2 * sk["zeta"] * np.sqrt(k_eff * p["mass"])
                 pd = c_eff / (area * len(depth)) * closing
                 ptot = np.maximum(pk + pd, 0.0)

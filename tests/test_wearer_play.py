@@ -246,3 +246,20 @@ def test_suited_walk_has_stable_bare_skin_contact():
     cl = np.array(S["wearer.clearance:cuff"]["v"])
     assert -0.015 < np.median(cl[len(cl) // 2:]) < -0.003
     assert any("Zheng & Mak 1999" in n for n in r["notes"])
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(TRIAL2_STL), reason="trial2's STLs are not on this machine")
+def test_a_foam_layer_adds_thickness_inside_the_cuff():
+    """Foam is optional (Bogdan: none on the first prototype). It sits between the shell and the skin, so a cuff drawn
+    for bare skin (and already 19 mm into this thigh) gets TIGHTER with 10 mm of foam, even though the foam is softer
+    than the tissue: the overlap grows by its thickness. Measured: 3.6 kPa bare, 25 kPa with the foam."""
+    def peak(skin):
+        a = load({"instances": [], "surfaces": [], "wearer": {"profile": "ansur2-male-p50",
+                                                              "suit": {**_suit(), "skin": skin}}})
+        c = compile_study({"id": "s", "kind": "motion", "time": {"end": "1 s", "dt": "1 ms"}}, a.seat_map, a.instance_ids)
+        r = asyncio.run(Run("s", a.built, c, a.seats, [], RunOptions(realtime=False), faces=a.faces).execute())
+        return r["series"]["wearer.contact_pressure:cuff"]["v"][-1], r["notes"]
+    bare, _ = peak(None)
+    foamed, notes = peak({"foam": {"thickness": 0.010, "E": 100e3, "source": "test value"}})
+    assert foamed > bare > 0
+    assert any("foam layer: 10 mm" in n for n in notes)
