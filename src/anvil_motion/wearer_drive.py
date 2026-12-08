@@ -37,17 +37,25 @@ class WearerDriver:
 
     def __init__(self, built, m, d, cfg: dict, dt: float):
         self.b, self.m, self.d, self.dt = built, m, d, dt
-        self.clip = C.load(cfg["clip"])
+        # No clip: the body holds its pose (standing, or where a pull left it) with the same drives. Without
+        # them a wearer in a run went limp under gravity.
+        self.clip = C.load(cfg["clip"]) if cfg.get("clip") else None
         self.speed_cfg = cfg.get("speed", 1.0)
         self.loop = bool(cfg.get("loop", True))
-        self.travel = float(self.clip.meta.get("speed_mps", 0.0)) if cfg.get("travel") else 0.0
+        self.travel = float(self.clip.meta.get("speed_mps", 0.0)) if (cfg.get("travel") and self.clip) else 0.0
         body = built.wearer
         self.p_stand = body.segments["pelvis"].origin + np.asarray((built.wearer_cfg or {}).get("offset", (0, 0, 0)), float)
-        self.chan = {c: k for k, c in enumerate(self.clip.channels)}
-        self._spline()
-        self.t_lo = float(self.clip.t[0]) + self.EDGE
-        self.tc = float(cfg.get("start", 0.0)) + self.t_lo
-        names = list(ROOT) + [j.name for j in body.joints if not j.coupled_to and j.kind == "hinge"]
+        self.chan = {c: k for k, c in enumerate(self.clip.channels)} if self.clip else {}
+        if self.clip:
+            self._spline()
+            self.t_lo = float(self.clip.t[0]) + self.EDGE
+            self.tc = float(cfg.get("start", 0.0)) + self.t_lo
+        else:
+            self.t_lo = self.tc = 0.0
+        has_root = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, W.name("root_x")) >= 0
+        if self.clip and not has_root:
+            raise KeyError("the body has no driven root: build the wearer with root 'driven' to play a clip")
+        names = (list(ROOT) if has_root else []) + [j.name for j in body.joints if not j.coupled_to and j.kind == "hinge"]
         self.joints = []  # (name, qadr, dadr, eid)
         tc = 2 * float(m.opt.timestep)
         for n in names:
@@ -71,8 +79,12 @@ class WearerDriver:
                 jm = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, W.name(j.coupled_to))
                 self.coupled.append((int(m.jnt_qposadr[ja]), int(m.jnt_dofadr[ja]), int(m.jnt_qposadr[jm]),
                                      int(m.jnt_dofadr[jm]), np.asarray(j.polycoef)))
-        self.t_end_clip = float(self.clip.t[-1]) - self.EDGE
-        if self.loop:
+        self.n_root = 6 if has_root else 0
+        self.hold = None  # hold mode's targets (set at init_state)
+        self.offset = None  # a pull's offset from the clip, fading out after resume
+        self.offset_t0 = None
+        self.t_end_clip = float(self.clip.t[-1]) - self.EDGE if self.clip else 0.0
+        if self.loop and self.clip:
             fps = float(self.clip.meta["fps"])
             q = self.clip.q
             n = len(q)
@@ -204,12 +216,46 @@ class WearerDriver:
     def _vec(self, r: np.ndarray, a: np.ndarray) -> np.ndarray:
         """Targets in self.joints order: the root's six, then the hinges (0 where the clip has no channel)."""
         v = np.zeros(len(self.joints))
-        v[:6] = r
-        idx = self._chan_idx[6:]
-        v[6:] = np.where(idx >= 0, a[np.maximum(idx, 0)], 0.0)
+        k = self.n_root
+        v[:k] = r[:k]
+        idx = self._chan_idx[k:]
+        v[k:] = np.where(idx >= 0, a[np.maximum(idx, 0)], 0.0)
         return v
 
     def targets(self, tc: float, w: float = 0.0) -> np.ndarray:
+        if self.clip is None:
+            return self.hold.copy()
+        return self._clip_targets(tc, w) + self._offset_now()
+
+    OFFSET_FADE = 0.5  # s: after a pull and resume, the clip takes the body back over this long
+
+    def _offset_now(self) -> np.ndarray | float:
+        if self.offset is None:
+            return 0.0
+        if self.offset_t0 is None:  # paused: the pull holds in full
+            return self.offset
+        u = (self.d.time - self.offset_t0) / self.OFFSET_FADE
+        if u >= 1.0:
+            self.offset = None
+            return 0.0
+        return self.offset * (0.5 + 0.5 * np.cos(np.pi * u))  # 1 -> 0 with zero slope at both ends
+
+    def grabbed(self) -> None:
+        """A pull moved the body (the run is paused): hold the pulled pose, and after resume fade back."""
+        q = self.d.qpos[self._qa].copy()
+        if self.clip is None:
+            self.hold = q
+            return
+        self.offset = None
+        w = self.w_s if (self.B is not None and self.w_s is not None) else 0.0
+        self.offset = q - self._clip_targets(self.tc, w)
+        self.offset_t0 = None
+
+    def resumed(self) -> None:
+        if self.offset is not None and self.offset_t0 is None:
+            self.offset_t0 = self.d.time
+
+    def _clip_targets(self, tc: float, w: float = 0.0) -> np.ndarray:
         """Every driven freedom's value at clip time (or phase) tc, in self.joints order."""
         if self.B is not None:
             r, a = self._phase_targets(tc, w)
@@ -251,6 +297,9 @@ class WearerDriver:
         m, d = self.m, self.d
         h = 1e-3
         self._inited = True
+        if self.clip is None:
+            self.hold = d.qpos[self._qa].copy()
+            return
         if self.B is not None:
             w = self._blend_w(ctrl or {})
             t0 = self.targets(self.tc, w)
@@ -268,7 +317,10 @@ class WearerDriver:
         m, d, dt = self.m, self.d, self.dt
         if not self._inited:  # the study's controls are known only once the run loop starts
             self.init_state(ctrl)
-        if self.B is not None:
+        if self.clip is None:
+            tgt = self.hold
+            tn = self.tc
+        elif self.B is not None:
             w = self._blend_w(ctrl)
             sp = self.speed(ctrl)
             tn = self.tc + sp * dt * self._cycle_rate(self.tc, w)
@@ -286,7 +338,7 @@ class WearerDriver:
         a_des = (tv - q_n) / dt ** 2 - v_n / dt
         k_, b_ = -m.eq_solref[self._eid, 0], -m.eq_solref[self._eid, 1]
         m.eq_data[self._eid, 0] = q_n + (a_des + b_ * v_n) / k_
-        if self.B is None:
+        if self.B is None and self.clip is not None:
             if self.loop and self._wrap(tn) < self._wrap(self.tc):
                 self.wraps += 1
             self.tc = tn
@@ -298,8 +350,8 @@ class WearerDriver:
         per_eq = np.bincount(d.efc_id[:ne][eq], weights=d.efc_force[:ne][eq], minlength=m.neq)
         fj = per_eq[self._eid]
         out = fj[~self._is_root].tolist()
-        sup = fj[:3]
+        sup = fj[:3] if self.n_root else np.zeros(3)
         clip_t = (float(np.interp(self.tc % self.K, np.arange(len(self.EA)), self.EA)) if self.B is not None
-                  else self._wrap(self.tc))
+                  else self._wrap(self.tc) if self.clip else 0.0)
         out += [float(np.linalg.norm(sup)), float(sup[2]), clip_t]
         return out

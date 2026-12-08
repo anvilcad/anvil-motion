@@ -107,10 +107,11 @@ class Dragger:
         return c + LOOP_W * float(rl @ rl)
 
     def drag(self, instance: str, target: dict, iters: int = 100, tol: float = 1e-7,
-             budget_ms: float = 20.0, grab=None) -> dict:
+             budget_ms: float = 20.0, grab=None, frozen=None) -> dict:
         """Pull the point `grab` (instance frame; default its centre of mass) towards target pos,
         and the instance's orientation towards target quat if given. An instance origin often sits
-        on its own axis, where pulling does nothing, hence the grab point."""
+        on its own axis, where pulling does nothing, hence the grab point. `frozen`: dof indices held still
+        (a paused run's pull moves only the body, or only the suit)."""
         t0 = time.perf_counter()
         m, d = self.m, self.d
         if instance not in self.b.body_of:
@@ -140,8 +141,10 @@ class Dragger:
             b = np.concatenate(e + [-np.sqrt(LOOP_W) * rl])
             if m.nv == 0 or (time.perf_counter() - t0) * 1e3 > budget_ms:
                 break  # the app sends the latest pose only; a partial answer now beats a late one
-            if self.slaves:
+            if self.slaves or frozen is not None:
                 T = self._reduce()
+                if frozen is not None and len(frozen):
+                    T[:, frozen] = 0.0
                 Ar = A @ T
                 # Error-scaled damping (Sugihara 2011): a coupled slide gives a straight knee a tiny
                 # vertical Jacobian (its slope, 4 mm/rad), and undamped Gauss-Newton turned a 0.25 m

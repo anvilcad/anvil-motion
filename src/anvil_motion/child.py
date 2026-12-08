@@ -99,6 +99,8 @@ async def _run_job(conn, job: dict) -> None:
                     res = r.submit_input(args)
                 elif name == "inputs":
                     res = r.submit_inputs(args["inputs"])
+                elif name == "drag":
+                    res = r.drag_paused(args)
                 else:
                     raise RunError(f"unknown command {name!r}", "internal")
                 conn.send(("reply", rid, res, None))

@@ -502,7 +502,43 @@ class Run:
         self._pause.set()
         return n
 
+    def drag_paused(self, args: dict) -> dict:
+        """A pull while paused (CR-motion-4 5.1, grab-a-joint), on this run's own state. A wearer segment moves
+        only the body's joints (its root and the suit stay); an instance moves only the suit. The body keeps
+        the pulled pose while paused, and after resume a clip takes it back over 0.5 s."""
+        if self.state != "paused":
+            raise RunError("pull only while the run is paused (run.pause first)", "validation")
+        m, d = self._md
+        b = self.built
+        inst = args["instance"]
+        if inst not in b.body_of:
+            raise RunError(f"no instance or body segment {inst!r}", "validation")
+        if getattr(self, "_dragger", None) is None:
+            from .drag import Dragger
+            self._dragger = Dragger(b)
+        dr = self._dragger
+        wb = {bid for k, bid in b.body_of.items() if k.startswith("wearer.")}
+        root_dofs = {int(m.jnt_dofadr[j]) for j in range(m.njnt)
+                     if (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) or "").startswith("wearer.root")}
+        on_body = inst.startswith("wearer.")
+        frozen = [k for k in range(m.nv) if (int(m.dof_bodyid[k]) in wb) != on_body or k in root_dofs]
+        dr.set_qpos(d.qpos)
+        r = dr.drag(inst, args["target_pose"], grab=args.get("grab"), frozen=frozen)
+        d.qpos[:] = dr.d.qpos
+        moved = [k for k in range(m.nv) if k not in set(frozen)]
+        d.qvel[moved] = 0.0
+        mujoco.mj_forward(m, d)
+        if on_body and self._wdrv is not None:
+            self._wdrv.grabbed()
+        if on_body:
+            r["joint_angles"] = {jid: float(d.qpos[m.jnt_qposadr[jm.mj_joints[0]]]) for jid, jm in b.joints.items()
+                                 if jid.startswith("wearer.") and jm.mj_joints}
+        r["t_sim"] = float(d.time)
+        return r
+
     def resume(self):
+        if getattr(self, "_wdrv", None) is not None:
+            self._wdrv.resumed()
         self._pause.set()
         self.state = "running"
 
@@ -610,15 +646,20 @@ class Run:
             drives[ai] = (eid, slot[2], slot[0], slot[1])
         # The wearer's clip (CR-motion-4 M2): the body follows recorded motion; its drives' forces are recorded.
         wdrv = None
-        if getattr(b, "wearer", None) is not None and (b.wearer_cfg or {}).get("motion"):
+        if getattr(b, "wearer", None) is not None:
             from .wearer_drive import WearerDriver
             try:
-                wdrv = WearerDriver(b, m, d, b.wearer_cfg["motion"], dt)
+                wdrv = WearerDriver(b, m, d, (b.wearer_cfg or {}).get("motion") or {}, dt)
             except (FileNotFoundError, KeyError, ValueError) as e:
                 raise RunError(f"wearer motion: {e}", "validation") from e
-            notes.append(f"wearer: {b.wearer.profile.id} plays {wdrv.clip.id} ({wdrv.clip.meta['licence']}), "
-                         f"speed {wdrv.speed_cfg}, {'looping' if wdrv.loop else 'once'}; the body is kinematic: "
-                         "its joints follow the clip exactly and their drive torques are the effort it takes")
+            if wdrv.clip is not None:
+                notes.append(f"wearer: {b.wearer.profile.id} plays {wdrv.clip.id} ({wdrv.clip.meta['licence']}), "
+                             f"speed {wdrv.speed_cfg}, {'looping' if wdrv.loop else 'once'}; the body is kinematic: "
+                             "its joints follow the clip exactly and their drive torques are the effort it takes")
+            else:
+                notes.append(f"wearer: {b.wearer.profile.id} holds its pose (no clip); a pull while paused moves it")
+        self._wdrv = wdrv
+        self._md = (m, d)
         w_rec: list = []
         # With a wearer playing a clip, the body's energy comes from the clip (it is driven kinematically), so
         # energy_balance covers the rest: the suit's own freedoms and bodies, with the work done on them by

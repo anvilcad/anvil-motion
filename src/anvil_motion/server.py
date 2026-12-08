@@ -491,7 +491,17 @@ class Service:
                              "in a bore (radial play 0-0.5 mm) or a ball in a socket; check the two radii")
         return out
 
-    async def drag(self, instance: str, target_pose: dict, revision: int | None = None, grab: list | None = None) -> dict:
+    async def drag(self, instance: str, target_pose: dict, revision: int | None = None, grab: list | None = None,
+                   run_id: str | None = None) -> dict:
+        if run_id is not None:
+            # A pull on a paused run acts on the run's own state, in its process (run.drag_paused).
+            e = self.runs.get(run_id)
+            if e is None or e["result"] is not None:
+                raise RpcError("validation", f"no live run {run_id!r} to pull on")
+            try:
+                return await e["run"].cmd("drag", {"instance": instance, "target_pose": target_pose, "grab": grab})
+            except RunError as err:
+                raise RpcError(err.kind, str(err)) from err
         await self.refresh(revision)
         asm = self.need()
         if instance not in asm.built.body_of:
@@ -1264,7 +1274,7 @@ CONTRACT_REV = "r82"
 FEATURES = {
     "seats.stable_ids", "seat.suggest", "seat.clearance", "bonds", "threads", "fasteners", "end_play",
     "overlap_screen", "run.render", "render.captions", "render.floor", "prescribe", "tables",
-    "wearer", "wearer.clips", "wearer.motion", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
+    "wearer", "wearer.clips", "wearer.motion", "wearer.grab_paused", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
     "runs.list", "runs.prune", "run.record_shapes", "motion.status.starting", "child_process_runs",
 }
 

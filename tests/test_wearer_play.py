@@ -105,3 +105,49 @@ def test_moving_the_blend_live_does_not_kick():
         sup.append(w.after_step()[-2])
     bw = a.built.wearer.mass * G
     assert max(sup) < 1.6 * bw and min(sup) > 0.5 * bw, (max(sup) / bw, min(sup) / bw)
+
+
+def test_grab_a_joint_on_a_paused_run_and_resume():
+    """Through the service and the run's own process: play, pause, pull the right ankle up and back (the
+    knee bends), resume. The body holds the pull while paused; after resume the clip takes it back over
+    0.5 s with no kick in the support force."""
+    from anvil_motion.server import Service
+
+    async def go():
+        S = Service()
+        await S.wearer_set("ansur2-male-p50")
+        st = {"id": "walk", "kind": "motion", "time": {"end": "3 s", "dt": "1 ms"},
+              "wearer": {"motion": {"clip": CLIP}}}
+        r = await S.run_start(study=st, realtime=True, interactive=True)
+        rid = r["run_id"]
+        await asyncio.sleep(1.5)
+        await S.run_pause(rid)
+        # where the body is now (the clip's pelvis is wherever the treadmill had it): a pull with the pelvis
+        # frozen reports every pose
+        probe = await S.drag("wearer.pelvis", {"pos": [0, 0, 0]}, run_id=rid)
+        p = np.array(probe["poses"]["wearer.pelvis"]["pos"])
+        pulled = await S.drag("wearer.talus_r", {"pos": (p + [-0.35, -0.09, -0.48]).tolist()}, grab=[0, 0, 0],
+                              run_id=rid)
+        await S.run_resume(rid)
+        while S.runs[rid]["result"] is None:
+            await asyncio.sleep(0.1)
+        return pulled, S.runs[rid]["result"]
+    pulled, res = asyncio.run(go())
+    assert pulled["residual"] < 0.05, pulled["residual"]
+    assert pulled["joint_angles"]["wearer.knee_flex_r"] > 1.0  # the knee bent to reach (rad)
+    assert res["status"] == "ok", [(k["name"], k["detail"]) for k in res["checks"] if k["status"] == "fail"]
+    sz = np.array(res["series"]["wearer.support_force_z"]["v"])
+    bw = 84.6 * G
+    assert sz.max() < 2.0 * bw and sz.min() > 0.0, (sz.max() / bw, sz.min() / bw)
+
+
+def test_a_wearer_without_a_clip_holds_its_pose():
+    a = load({"instances": [], "surfaces": [], "wearer": {"profile": "ansur2-male-p50"}})
+    c = compile_study({"id": "s", "kind": "motion", "time": {"end": "1 s", "dt": "1 ms"}}, a.seat_map, a.instance_ids)
+    run = Run("s", a.built, c, a.seats, [], RunOptions(realtime=False), faces=a.faces)
+    r = asyncio.run(run.execute())
+    assert r["status"] == "ok"
+    knee = np.array(r["series"]["wearer.moment:knee_flex_r"]["v"])
+    # holding a straight leg against gravity: the shank and foot hang, about no moment at the knee
+    assert np.abs(knee).max() < 5.0
+    assert any("holds its pose" in n for n in r["notes"])
