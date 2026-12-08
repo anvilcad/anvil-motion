@@ -42,15 +42,38 @@ def _quat(R: np.ndarray) -> np.ndarray:
     return np.c_[q[:, 3], q[:, :3]]
 
 
-def convert(part: str, seconds: float = 10.0) -> list[Path]:
-    z = np.load(RAW / f"{part}_Tread_i0.npz")
-    mk = {k[len("markers__"):]: (LAB2W @ z[k][:, :3].T).T for k in z.files if k.startswith("markers__")}
-    F = -(z["forceplates__LForce"] + z["forceplates__RForce"])  # the force on the body, lab frame
-    n = len(mk["RASI"])
-    F100 = (LAB2W @ np.nanmean(F[: n * 10].reshape(n, 10, 3), axis=1).T).T
-    mass = float(np.nanmean(F100[:, 2]) / G)
+ASSUMPTIONS = [
+    "hip joint centres by Harrington 2007 from ASIS/PSIS",
+    "hip flexion/adduction and knee flexion from measured joint-centre vectors; hip rotation puts the shank in "
+    "the knee plane (PiG's value below 25 deg of knee flexion)",
+    "ankle = PiG dorsiflexion on the talocrural axis; subtalar and MTP at 0",
+    "no upper-body markers: trunk kept upright (lumbar cancels pelvic tilt and obliquity), arms still",
+    "body: ANSUR p50 scaled to the subject's measured thigh and shank",
+    "mass from the mean vertical force / g over the subject's level treadmill trial"]
+CITATION = ("E. Reznick, K. Embry, R. Neuman, E. Bolivar, N. Fey, R. Gregg, Human lower-limb kinematics and "
+            "kinetics during continuously varying locomotion, Sci Data 2021")
+NEEDED = ("RASI", "LASI", "RPSI", "LPSI", "RKNE", "RKNEM", "LKNE", "LKNEM", "RANK", "RANKM", "LANK", "LANKM")
 
-    # pelvis frame (ours): y from RASI to LASI, x forward from mid-PSIS to mid-ASIS, made orthogonal
+
+def _markers(z) -> dict:
+    mk = {}
+    for k in z.files:
+        if k.startswith("markers__"):
+            a = z[k][:, :3].astype(float).copy()
+            a[np.all(a == 0, axis=1)] = np.nan  # dropouts are written as zeros at the end of a stair trial
+            mk[k[len("markers__"):]] = (LAB2W @ a.T).T
+    return mk
+
+
+def _forces(z, n: int) -> np.ndarray | None:
+    if "forceplates__LForce" not in z.files:
+        return None
+    F = -(z["forceplates__LForce"] + z["forceplates__RForce"])  # the force on the body, lab frame
+    return (LAB2W @ np.nanmean(F[: n * 10].reshape(n, 10, 3), axis=1).T).T
+
+
+def retarget(z, mk) -> dict:
+    """Pelvis frame, joint centres and joint angles for every frame (see the module docstring)."""
     asi = 0.5 * (mk["RASI"] + mk["LASI"])
     psi = 0.5 * (mk["RPSI"] + mk["LPSI"])
     ey = mk["LASI"] - mk["RASI"]
@@ -60,29 +83,23 @@ def convert(part: str, seconds: float = 10.0) -> list[Path]:
     ez /= np.linalg.norm(ez, axis=1)[:, None]
     ex = np.cross(ey, ez)
     R = np.stack([ex, ey, ez], axis=2)  # columns are the pelvis axes in world
-    PW = np.nanmedian(np.linalg.norm(mk["LASI"] - mk["RASI"], axis=1)) * 1000
-    PD = np.nanmedian(np.linalg.norm(asi - psi, axis=1)) * 1000
+    PW = float(np.nanmedian(np.linalg.norm(mk["LASI"] - mk["RASI"], axis=1)) * 1000)
+    PD = float(np.nanmedian(np.linalg.norm(asi - psi, axis=1)) * 1000)
     # Harrington 2007 (mm, pelvis frame at mid-ASIS: x anterior, y lateral, z superior)
     hx, hy, hz = -0.24 * PD - 9.9, 0.33 * PW + 7.3, -0.30 * PW - 10.9
     hjc = {s: asi + np.einsum("nij,j->ni", R, np.array([hx, sg * hy, hz]) / 1000) for s, sg in (("l", 1), ("r", -1))}
-    root = 0.5 * (hjc["l"] + hjc["r"])
     kjc = {s: 0.5 * (mk[f"{S}KNE"] + mk[f"{S}KNEM"]) for s, S in (("l", "L"), ("r", "R"))}
     ajc = {s: 0.5 * (mk[f"{S}ANK"] + mk[f"{S}ANKM"]) for s, S in (("l", "L"), ("r", "R"))}
-    thigh = float(np.nanmedian([np.linalg.norm(hjc[s] - kjc[s], axis=1) for s in "lr"]))
-    shank = float(np.nanmedian([np.linalg.norm(kjc[s] - ajc[s], axis=1) for s in "lr"]))
-
-    # angles
     tilt = np.arctan2(R[:, 0, 2], R[:, 2, 2])  # pelvis z leaning forward = flexion about +y
     obl = np.arctan2(-R[:, 1, 2], R[:, 2, 2])  # about +x
     J: dict[str, np.ndarray] = {}
+    Rt = np.transpose(R, (0, 2, 1))
     for s, S in (("l", "L"), ("r", "R")):
         hip = z[f"jointAngles__{S}HipAngles"] * D
-
         ank = z[f"jointAngles__{S}AnkleAngles"] * D
         # Geometry, not PiG's hip and knee angles: PiG's knee centre (KNE marker + knee width) differs
         # from the mid-epicondyle centre, and borrowing its angles put the model's knee 41 mm lateral of
         # the measured one (5 deg of frontal-plane thigh direction, AB01).
-        Rt = np.transpose(R, (0, 2, 1))
         u = np.einsum("nij,nj->ni", Rt, kjc[s] - hjc[s])
         u /= np.linalg.norm(u, axis=1)[:, None]
         v = np.einsum("nij,nj->ni", Rt, ajc[s] - kjc[s])
@@ -94,8 +111,10 @@ def convert(part: str, seconds: float = 10.0) -> list[Path]:
         # Hip rotation: the one that puts the shank in the body's knee plane. Undefined with the knee
         # straight, so it blends into PiG's rotation below 25 deg of flexion.
         cf, sf = np.cos(flex), np.sin(flex)
-        s0 = np.empty_like(v)
+        s0 = np.full_like(v, np.nan)
         for i in range(len(v)):
+            if not np.isfinite(v[i]).all() or not np.isfinite(flex[i]):
+                continue
             Ry = np.array([[cf[i], 0, -sf[i]], [0, 1, 0], [sf[i], 0, cf[i]]])  # rotation by -flex about y
             a_ = med * add[i]  # right: about +x by add; left: about -x by add, i.e. about +x by -add
             Rx = np.array([[1, 0, 0], [0, np.cos(a_), -np.sin(a_)], [0, np.sin(a_), np.cos(a_)]])
@@ -109,42 +128,89 @@ def convert(part: str, seconds: float = 10.0) -> list[Path]:
         J[f"ankle_{s}"] = ank[:, 0]
     J["lumbar_flex"] = -tilt
     J["lumbar_bend"] = -obl
+    return {"R": R, "root": 0.5 * (hjc["l"] + hjc["r"]), "hjc": hjc, "kjc": kjc, "ajc": ajc, "J": J,
+            "PW": PW, "PD": PD, "hy": hy}
 
+
+def subject(part: str) -> dict:
+    """Mass and segment lengths from the subject's level treadmill trial (the longest, steadiest record)."""
+    z = np.load(RAW / f"{part}_Tread_i0.npz")
+    mk = _markers(z)
+    F = _forces(z, len(mk["RASI"]))
+    r = retarget(z, mk)
+    return {"mass": float(np.nanmean(F[:, 2]) / G),
+            "thigh": float(np.nanmedian([np.linalg.norm(r["hjc"][s] - r["kjc"][s], axis=1) for s in "lr"])),
+            "shank": float(np.nanmedian([np.linalg.norm(r["kjc"][s] - r["ajc"][s], axis=1) for s in "lr"])),
+            "hy": r["hy"], "PW": r["PW"], "PD": r["PD"]}
+
+
+def _save(part, sub, z_r, sl, cid, task, F, extra: dict) -> Path:
+    J = z_r["J"]
+    chans = sorted(J)
+    Q = np.stack([J[c][sl] for c in chans], axis=1)
+    prof = {"id": f"reznick-{part}", "base": "ansur2-male-p50", "mass": round(sub["mass"], 2),
+            "mm": {**_profile_mm(sub["thigh"], sub["shank"]), "hjc_separation": round(2 * sub["hy"], 1)}}
+    meta = {"id": cid, "task": task, "dataset": "Reznick et al. 2021, Sci Data 8:282, Streaming.mat (figshare 14558181)",
+            "licence": "CC0", "citation": CITATION, "subject": part, "frames": [int(sl.start), int(sl.stop)],
+            "fps": 100, "profile": prof, "channels": chans, "has_grf": F is not None,
+            "measured": {"mass_kg": sub["mass"], "thigh_m": sub["thigh"], "shank_m": sub["shank"], "PW_mm": sub["PW"],
+                         "PD_mm": sub["PD"]},
+            "assumptions": ASSUMPTIONS, **extra}
+    n = sl.stop - sl.start
+    markers = {}
+    for side, S in (("r", "R"), ("l", "L")):
+        markers[f"HJC_{S}"] = z_r["hjc"][side][sl]
+        markers[f"KJC_{S}"] = z_r["kjc"][side][sl]
+        markers[f"AJC_{S}"] = z_r["ajc"][side][sl]
+    clip = Clip(meta, np.arange(n) / 100.0, z_r["root"][sl], _quat(z_r["R"][sl]), Q,
+                None if F is None else F[sl] / (sub["mass"] * G), markers)
+    p = clip.save(CLIPS / f"{cid}.npz")
+    print(p, f"{task}, {n} frames")
+    return p
+
+
+def convert(part: str, seconds: float = 10.0) -> list[Path]:
+    """The three steady treadmill speeds of the level trial."""
+    sub = subject(part)
+    z = np.load(RAW / f"{part}_Tread_i0.npz")
+    mk = _markers(z)
+    F = _forces(z, len(mk["RASI"]))
+    r = retarget(z, mk)
     cut = z["events__cutPoints"].astype(int)
     cv = z["events__VelProf__cvel"][0]
     out = []
     for a, b in cut[:3]:
         speed = round(float(np.nanmean(cv[a:b])), 1)
         a0 = a + 300  # skip 3 s after the speed change
-        b0 = min(b, a0 + int(seconds * 100))
-        sl = slice(a0, b0)
-        chans = sorted(J)
-        Q = np.stack([J[c][sl] for c in chans], axis=1)
-        prof = {"id": f"reznick-{part}", "base": "ansur2-male-p50", "mass": round(mass, 2),
-                "mm": {**_profile_mm(thigh, shank), "hjc_separation": round(2 * hy, 1)}}
-        meta = {"id": f"reznick-{part}-walk-{str(speed).replace('.', 'x')}", "task": "walk",
-                "dataset": "Reznick et al. 2021, Sci Data 8:282, Streaming.mat (figshare 14558181)",
-                "licence": "CC0", "citation": "E. Reznick, K. Embry, R. Neuman, E. Bolivar, N. Fey, R. Gregg, "
-                "Human lower-limb kinematics and kinetics during continuously varying locomotion, Sci Data 2021",
-                "subject": part, "speed_mps": speed, "frames": [int(a0), int(b0)], "fps": 100, "profile": prof,
-                "channels": chans, "has_grf": True,
-                "measured": {"mass_kg": mass, "thigh_m": thigh, "shank_m": shank, "PW_mm": PW, "PD_mm": PD},
-                "assumptions": [
-                    "hip joint centres by Harrington 2007 from ASIS/PSIS",
-                    "hip flexion/adduction and knee flexion from measured joint-centre vectors; hip rotation puts the shank in the knee plane (PiG's value below 25 deg of knee flexion)",
-                    "ankle = PiG dorsiflexion on the talocrural axis; subtalar and MTP at 0",
-                    "no upper-body markers: trunk kept upright (lumbar cancels pelvic tilt and obliquity), arms still",
-                    "body: ANSUR p50 scaled to the subject's measured thigh and shank",
-                    "mass from mean vertical force / g over the whole trial"]}
-        t = np.arange(b0 - a0) / 100.0
-        markers = {k: mk[k][sl] for k in ("RHEE", "LHEE", "RTOE", "LTOE", "RKNE", "LKNE", "RANK", "LANK")}
-        markers["HJC_R"], markers["HJC_L"] = hjc["r"][sl], hjc["l"][sl]
-        markers["KJC_R"], markers["KJC_L"] = kjc["r"][sl], kjc["l"][sl]
-        markers["AJC_R"], markers["AJC_L"] = ajc["r"][sl], ajc["l"][sl]
-        clip = Clip(meta, t, root[sl], _quat(R[sl]), Q, F100[sl] / (mass * G), markers)
-        out.append(clip.save(CLIPS / f"{meta['id']}.npz"))
-        print(out[-1], f"{speed} m/s, {len(t)} frames, mass {mass:.1f} kg, thigh {thigh * 1000:.0f} shank {shank * 1000:.0f} mm")
+        sl = slice(a0, min(b, a0 + int(seconds * 100)))
+        out.append(_save(part, sub, r, sl, f"reznick-{part}-walk-{str(speed).replace('.', 'x')}", "walk", F,
+                         {"speed_mps": speed}))
     return out
+
+
+def convert_trial(part: str, mode: str, trial: str, task: str, name: str) -> Path:
+    """A whole stair or sit-stand trial: the longest stretch where every marker it needs is present."""
+    sub = subject(part)
+    z = np.load(RAW / f"{part}_{mode}_{trial}.npz")
+    mk = _markers(z)
+    ok = np.all([np.isfinite(mk[k]).all(axis=1) for k in NEEDED], axis=0)
+    best, cur, start = (0, 0), 0, 0
+    for i, g in enumerate(np.r_[ok, False]):
+        if g:
+            if cur == 0:
+                start = i
+            cur += 1
+        else:
+            if cur > best[1] - best[0]:
+                best = (start, start + cur)
+            cur = 0
+    sl = slice(*best)
+    F = _forces(z, len(mk["RASI"]))
+    extra = {"trial": f"{mode}/{trial}"}
+    if mode == "Sts":
+        extra["note"] = ("force plates: a backless stool on the right plate and the feet on the left, so their sum "
+                         "is all the support (seat + feet)")
+    return _save(part, sub, retarget(z, mk), sl, f"reznick-{part}-{name}", task, F, extra)
 
 
 def _profile_mm(thigh: float, shank: float) -> dict:
@@ -165,5 +231,10 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("part")
     ap.add_argument("--seconds", type=float, default=10.0)
+    ap.add_argument("--trial", nargs=4, metavar=("MODE", "TRIAL", "TASK", "NAME"),
+                    help="e.g. Stair s25dg_01 stairs_up stairs25-up-1")
     a = ap.parse_args()
-    convert(a.part, a.seconds)
+    if a.trial:
+        convert_trial(a.part, *a.trial)
+    else:
+        convert(a.part, a.seconds)

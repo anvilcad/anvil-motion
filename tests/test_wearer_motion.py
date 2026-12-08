@@ -70,3 +70,22 @@ def test_sample_interpolates_and_holds():
     assert abs(np.linalg.norm(q) - 1) < 1e-12
     p_end, _, _ = c.sample(1e9)
     assert np.allclose(p_end, c.root_pos[-1])
+
+
+def test_stair_and_sit_stand_clips_exist_with_their_rise():
+    up, down = clips.load("reznick-AB01-stairs25-up-1"), clips.load("reznick-AB01-stairs25-down-1")
+    assert up.root_pos[-1, 2] - up.root_pos[0, 2] > 0.4  # 0.55 m measured
+    assert down.root_pos[-1, 2] - down.root_pos[0, 2] < -0.4
+    assert up.grf_bw is None  # Reznick: no plates on the stairs
+    assert up.meta["licence"] == "CC0"
+
+
+def test_sit_stand_vertical_force_is_within_the_bars_but_proves_little():
+    """Seat plus feet plates against the body: vertical RMS 0.034 BW and the peak -9.5 % (measured). A pelvis
+    point mass does as well, because the trunk's forward lean, which dominates a sit-to-stand, is not in this
+    marker set: the trunk is held upright. So this clip checks the pipeline, not the mass distribution."""
+    c = clips.load("reznick-AB01-sit-stand-1")
+    b = build(load(c.meta["profile"]))
+    r = play.grf_check(b, c)
+    assert r["rms_bw"] < 0.10
+    assert abs(r["peak_error"]) < 0.10
