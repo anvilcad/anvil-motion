@@ -109,6 +109,37 @@ by `scripts/wearer_data.py`.
 | Loft volume x 1.06 g/cm³ against mass (feet excluded) | p50 -6.9 %, p95 -0.4 %, **p5 -12.9 % (flagged)** | 10 % |
 | Drag on the body with 20 parts loaded | under 30 ms | 30 ms |
 
+### Motion (milestone 2)
+
+The body plays recorded human motion inside a run. It is kinematic: every joint follows the clip exactly,
+and the drive torques that takes are recorded as `wearer.moment:<joint>`. The root's drive forces are
+recorded as `wearer.support_force`. While the feet have no contact, the support force is the whole ground
+reaction.
+
+| Clip | Source | Licence | Force plates |
+|---|---|---|---|
+| walk 0.8 / 1.0 / 1.2 m/s, 5 subjects | Reznick et al. 2021 | CC0 | yes (treadmill) |
+| stairs 25° up and down; sit-to-stand | Reznick et al. 2021 | CC0 | sit-stand only |
+| squat (heels-up, 150°), half kneel (125°) | CMU mocap 13_29, 23_03 | free for all uses, no resale | no |
+
+- Study block: `"wearer": {"motion": {"clip", "speed", "loop", "travel", "blend_with", "blend"}}`. Speed and
+  blend can be live study controls.
+- Blending is phase-aligned on heel strikes.
+- Conversion: `scripts/fetch_reznick.py` (HTTP range reads: 367 MB fetched in all, not the 2.2 GB file),
+  `scripts/reznick_clip.py` and `scripts/cmu_clip.py`. Raw data lives in /mnt/anvil/motion-data, outside git.
+
+| Proof (tests/test_wearer_motion.py, 5 subjects) | Result | Bar |
+|---|---|---|
+| Vertical GRF from the body's own masses against the same trial's plates | RMS 0.019-0.044 BW; peaks within 2.9 % | 0.10 BW, 10 % |
+| Fore-aft GRF, body against a pelvis point mass | 0.42-0.59 of its error | < 0.7 |
+| Retargeted knee / ankle centres against the markers | 8-15 / 13-45 mm RMS | 20 / 50 mm |
+| CMU squat depth against Hemmerich 2006 (heels-up, 157 ± 6°) | 150° | within 2 SD |
+| Playback speed, body + 20 parts (load 15) | 1.47x real time | 1x |
+| run.start to first frame, live | 0.90-0.93 s | 1 s |
+
+The vertical force alone cannot tell a good mass distribution from a bad one: a pelvis point mass passes
+it too. That is why the fore-aft row exists.
+
 ## Install
 
 ```
@@ -174,6 +205,15 @@ anvil-motion run examples/servo-arm.json --study hold # one run: checks and requ
 - **Wearer estimates** are listed in every body's `assumptions`. They cover hip centres at trochanter
   height, vertical legs, spine joints on the midline, upper-body ranges, and the shoe and foot offsets.
   The knee's coupling beyond 120° (where gait2392's data ends) holds the 120° translation, within 3 mm.
+- **Wearer clips have no upper-body motion.** Reznick's marker set is lower-body only, so the trunk is
+  held upright and the arms hang. The fore-aft force residual (about 70 % of its signal) and the
+  sit-to-stand (dominated by trunk lean) show it.
+- **The body has no foot contact yet.** The support force stands in for the ground reaction. Foot contact
+  arrives with the suit's sole (M3).
+- **Camargo et al. 2021 (CC BY) is not used.** Mendeley now serves a Cloudflare challenge to scripts, and
+  it is not worked around.
+- **The male de Leva table is used for every subject**, including two Reznick subjects (59 and 77 kg,
+  short legs) who may be female.
 - **Suit backlash is not simulated** (clearance is reported, not modelled; the trial2 criterion is
   ≤ 1 mm at mid-shin).
 - **trial2's clearance numbers** (-4.5 / 4.7 mm) are reproduced only on trial2's own leg geometry.
