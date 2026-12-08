@@ -608,6 +608,40 @@ class Run:
             m.eq_solref[eid] = [-1.0 / tc ** 2, -2.0 / tc]
             m.eq_solimp[eid] = [0.9999, 0.9999, 0.001, 0.5, 2.0]
             drives[ai] = (eid, slot[2], slot[0], slot[1])
+        # The wearer's clip (CR-motion-4 M2): the body follows recorded motion; its drives' forces are recorded.
+        wdrv = None
+        if getattr(b, "wearer", None) is not None and (b.wearer_cfg or {}).get("motion"):
+            from .wearer_drive import WearerDriver
+            try:
+                wdrv = WearerDriver(b, m, d, b.wearer_cfg["motion"], dt)
+            except (FileNotFoundError, KeyError) as e:
+                raise RunError(f"wearer motion: {e}", "validation") from e
+            wdrv.init_state()
+            notes.append(f"wearer: {b.wearer.profile.id} plays {wdrv.clip.id} ({wdrv.clip.meta['licence']}), "
+                         f"speed {wdrv.speed_cfg}, {'looping' if wdrv.loop else 'once'}; the body is kinematic: "
+                         "its joints follow the clip exactly and their drive torques are the effort it takes")
+        w_rec: list = []
+        # With a wearer playing a clip, the body's energy comes from the clip (it is driven kinematically), so
+        # energy_balance covers the rest: the suit's own freedoms and bodies, with the work done on them by
+        # everything, contact with the body included. The mass matrix is block-diagonal between the two trees.
+        dmask = bmask = None
+        if wdrv is not None:
+            wbodies = {bid for k, bid in b.body_of.items() if k.startswith("wearer.")}
+            dmask = np.array([int(m.dof_bodyid[k]) not in wbodies for k in range(m.nv)], bool)
+            bmask = np.array([k != 0 and k not in wbodies for k in range(m.nbody)], bool)
+            notes.append("energy_balance covers the suit's own freedoms (contact with the body included), not the "
+                         "body: the body is driven by its clip, which supplies its energy")
+
+        def energies() -> tuple[float, float]:
+            if dmask is None:
+                mujoco.mj_energyPos(m, d)
+                mujoco.mj_energyVel(m, d)
+                return float(d.energy[0]), float(d.energy[1])
+            mv = np.zeros(m.nv)
+            mujoco.mj_mulM(m, d, mv, d.qvel)
+            ke = 0.5 * float(d.qvel[dmask] @ mv[dmask])
+            pe = float(-(m.body_mass[bmask] * (d.xipos[bmask] @ m.opt.gravity)).sum())
+            return pe, ke
         default_fr = []
         for s in self.seats:
             if s.get("held"):
@@ -879,15 +913,16 @@ class Run:
                     sx.friction(k * sx.reaction(d), dof)
                 # energy bookkeeping uses the velocities at the start of the step
                 if E0 is None:
-                    mujoco.mj_energyPos(m, d)
-                    mujoco.mj_energyVel(m, d)
-                    E0 = float(d.energy[0] + d.energy[1])
+                    E0 = sum(energies())
                 for cid, keys in ctx_moving:
                     p_, q_ = pose_at(keys, d.time)
                     d.mocap_pos[m.body_mocapid[b.body_of[cid]]] = p_
                     d.mocap_quat[m.body_mocapid[b.body_of[cid]]] = q_
+                if wdrv is not None:
+                    wdrv.before_step(ctrl)
                 v_old = d.qvel.copy()
                 mujoco.mj_step(m, d)
+                w_now = wdrv.after_step() if wdrv is not None else None
                 v_mid = 0.5 * (v_old + d.qvel)  # trapezoid over the step
                 if drives:
                     ne = d.nefc
@@ -897,13 +932,17 @@ class Run:
                         # the joint constraint's force along its own freedom, in the seat's sign
                         vals[pos_] = float(sg * d.efc_force[rows].sum()) if len(rows) else 0.0
                 if step % 10 == 0:  # the energy exchanged sets the check's scale
-                    mujoco.mj_energyPos(m, d)
-                    mujoco.mj_energyVel(m, d)
-                    e_lo = min(e_lo, float(d.energy[0])); e_hi = max(e_hi, float(d.energy[0]))
-                    ke_hi = max(ke_hi, float(d.energy[1]))
-                W_app += float(d.qfrc_applied @ v_mid) * dt
-                W_con += float(d.qfrc_constraint @ v_mid) * dt
-                W_pas += float(d.qfrc_passive @ v_mid) * dt
+                    pe_, ke_ = energies()
+                    e_lo = min(e_lo, pe_); e_hi = max(e_hi, pe_)
+                    ke_hi = max(ke_hi, ke_)
+                if dmask is None:
+                    W_app += float(d.qfrc_applied @ v_mid) * dt
+                    W_con += float(d.qfrc_constraint @ v_mid) * dt
+                    W_pas += float(d.qfrc_passive @ v_mid) * dt
+                else:
+                    W_app += float(d.qfrc_applied[dmask] @ v_mid[dmask]) * dt
+                    W_con += float(d.qfrc_constraint[dmask] @ v_mid[dmask]) * dt
+                    W_pas += float(d.qfrc_passive[dmask] @ v_mid[dmask]) * dt
                 if c and ny:
                     y = rk4(c, t, y, u, dt)
                 if reactors:
@@ -991,6 +1030,8 @@ class Run:
                 rec_tv[nrec] = t
                 if nvals:
                     rec_vals[nrec] = vals
+                if w_now is not None:
+                    w_rec.append(w_now)
                 nrec += 1
                 if step % pose_every == 0:
                     rec_pt[npr] = t
@@ -1056,9 +1097,7 @@ class Run:
         mujoco.mj_forward(m, d)  # positions after the last step, not before it
         if kept_every:
             _seat_probe(d, b, self.faces, seat_pairs, lost, d.time)
-        mujoco.mj_energyPos(m, d)
-        mujoco.mj_energyVel(m, d)
-        E1 = float(d.energy[0] + d.energy[1])
+        E1 = sum(energies())
         dE = E1 - (E0 if E0 is not None else E1)  # E0 = 0.0 is a valid energy
         scale = max(abs(dE), abs(W_app), abs(W_con), abs(W_pas), ke_hi, (e_hi - e_lo) if e_hi > e_lo else 0.0, 1e-12)
         resid = dE - (W_app + W_con + W_pas)
@@ -1101,6 +1140,12 @@ class Run:
             t_list = rec_t[::keep].tolist()
             for k, s_ in enumerate(meta):
                 series[s_["name"]] = {"unit": s_["unit"], "t": t_list, "v": arr[::keep, k].tolist() if arr.size else []}
+        if wdrv is not None and w_rec:
+            W_ = np.asarray(w_rec)
+            tw = rec_t[: len(W_)]
+            for k, name in enumerate(wdrv.names):
+                unit = "N*m" if ":" in name and "moment" in name else ("N" if name.endswith("force") else "s")
+                series[name] = {"unit": unit, "t": tw[::keep].tolist(), "v": W_[::keep, k].tolist()}
         drives = []
         if c and arr.size:
             names_all = [s_["name"] for s_ in c.series()]

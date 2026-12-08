@@ -25,7 +25,7 @@ class Player:
         self.m = W.model(body, root="free")
         self.d = mujoco.MjData(self.m)
         m = self.m
-        jid = lambda n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, W.name(n))  # noqa: E731
+        jid = lambda n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, W.name(n))
         self.root_adr = m.jnt_qposadr[jid("root")]
         self.adr = {j.name: m.jnt_qposadr[jid(j.name)] for j in body.joints}
         self.coupled = [(self.adr[j.name], self.adr[j.coupled_to], np.asarray(j.polycoef)) for j in body.joints

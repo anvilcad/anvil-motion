@@ -187,7 +187,7 @@ def test_ranges_are_the_cited_values(p50):
     deg = lambda r: tuple(round(x / D, 1) for x in r)
     assert deg(j["hip_flex_r"].range) == (-17.4, 130.4)  # Soucie 2011
     assert deg(j["knee_flex_r"].range_active) == (0.0, 137.7)  # Soucie 2011
-    assert deg(j["knee_flex_r"].range) == (0.0, 161.3)  # kneeling, PMC8961915
+    assert deg(j["knee_flex_r"].range) == (-5.0, 161.3)  # kneeling, PMC8961915; 5 deg hyperextension est
     assert deg(j["ankle_r"].range_active) == (-54.6, 12.7)  # Soucie 2011
     for jt in p50.joints:
         assert jt.source, jt.name

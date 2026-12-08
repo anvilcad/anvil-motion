@@ -327,9 +327,9 @@ def build(profile: Profile, sole: float = 0.030) -> BodyDef:
             Joint(f"knee_tz_{side}", f"shank_{side}", "slide", np.array([0, 0, 1.0]), (-0.1, 0.1),
                   source="gait2392 (Yamaguchi & Zajac 1989), scaled by thigh length", coupled_to=f"knee_flex_{side}",
                   polycoef=(cz * ks).tolist()),
-            Joint(f"knee_flex_{side}", f"shank_{side}", "hinge", np.array([0, 1.0, 0]), (0.0, 161.3 * D2R),
+            Joint(f"knee_flex_{side}", f"shank_{side}", "hinge", np.array([0, 1.0, 0]), (-5 * D2R, 161.3 * D2R),
                   range_active=(0.0, 137.7 * D2R),
-                  source=f"active: {soucie}; passive: kneeling 161.3 deg (PMC8961915)"),
+                  source=f"active: {soucie}; passive: kneeling 161.3 deg (PMC8961915); 5 deg of hyperextension [est]"),
         ]
         a_ank = _os(g["ankle_r"]["rotation1"]["axis"])
         a_sub = _os(g["subtalar_r"]["rotation1"]["axis"])
@@ -358,7 +358,7 @@ def build(profile: Profile, sole: float = 0.030) -> BodyDef:
             Joint(f"shoulder_flex_{side}", f"upperarm_{side}", "hinge", np.array([0, -1.0, 0]), (-60 * D2R, 180 * D2R), source=est),
             Joint(f"shoulder_abd_{side}", f"upperarm_{side}", "hinge", np.array([sx, 0, 0]), (-20 * D2R, 180 * D2R), source=est),
             Joint(f"shoulder_rot_{side}", f"upperarm_{side}", "hinge", np.array([0, 0, -sx]), (-90 * D2R, 90 * D2R), source=est),
-            Joint(f"elbow_flex_{side}", f"forearm_{side}", "hinge", np.array([0, -1.0, 0]), (0.0, 145 * D2R), source=est),
+            Joint(f"elbow_flex_{side}", f"forearm_{side}", "hinge", np.array([0, -1.0, 0]), (-5 * D2R, 145 * D2R), source=est),
             Joint(f"pronation_{side}", f"forearm_{side}", "hinge", np.array([0, 0, -sx]), (-80 * D2R, 80 * D2R), source=est),
             Joint(f"wrist_flex_{side}", f"hand_{side}", "hinge", np.array([sx, 0, 0]), (-70 * D2R, 70 * D2R), source=est),
             Joint(f"wrist_dev_{side}", f"hand_{side}", "hinge", np.array([0, -1.0, 0]), (-20 * D2R, 30 * D2R), source=est),

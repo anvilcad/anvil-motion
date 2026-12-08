@@ -27,8 +27,8 @@ def name(x: str) -> str:
 
 def add_to_spec(spec: mujoco.MjSpec, body: BodyDef, root: str = "fixed", offset=(0.0, 0.0, 0.0),
                 skin: bool = True) -> dict:
-    """Adds the body under the world. root: "fixed" (the pelvis held where it stands: posing and drag)
-    or "free" (a free joint: playback moves the pelvis). Returns {segment: body name, joints: [...]}."""
+    """Adds the body under the world. root: "fixed" (the pelvis held where it stands: posing and drag),
+    "free" (a free joint) or "driven" (six driven freedoms, for clip playback: wearer_drive.py). Returns {segment: body name, joints: [...]}."""
     off = np.asarray(offset, float)
     created: dict = {"bodies": {}, "joints": [], "coupled": []}
     order = _topo(body)
@@ -49,6 +49,19 @@ def add_to_spec(spec: mujoco.MjSpec, body: BodyDef, root: str = "fixed", offset=
         created["bodies"][sname] = b.name
         if s.parent is None and root == "free":
             b.add_freejoint(name=name("root"))
+        elif s.parent is None and root == "driven":
+            # Six drivable freedoms (slides x y z, then hinges yaw z, roll x, pitch y): each gets a drive like
+            # a joint, so the clip moves the pelvis with no lag and the drive forces are the support. A weld to a
+            # mocap target lagged and kicked (MuJoCo gives a mocap body no velocity, so the weld's damping braked
+            # the pelvis every step). Singular only at a 90 deg roll.
+            for nm, kind, ax in (("root_x", "slide", (1, 0, 0)), ("root_y", "slide", (0, 1, 0)),
+                                 ("root_z", "slide", (0, 0, 1)), ("root_yaw", "hinge", (0, 0, 1)),
+                                 ("root_roll", "hinge", (1, 0, 0)), ("root_pitch", "hinge", (0, 1, 0))):
+                rj = b.add_joint(name=name(nm), type=_MJT[kind])
+                rj.axis = np.array(ax, float)
+                de = spec.add_equality(name=f"{name(nm)}__drive", type=mujoco.mjtEq.mjEQ_JOINT,
+                                       objtype=mujoco.mjtObj.mjOBJ_JOINT, name1=name(nm))
+                de.active = False
         for j in body.joints:
             if j.segment != sname:
                 continue

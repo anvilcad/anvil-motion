@@ -28,7 +28,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from anvil_motion.wearer.clips import CLIPS, Clip  # noqa: E402
+from anvil_motion.wearer.clips import CLIPS, Clip
 
 RAW = Path("/mnt/anvil/motion-data/reznick")
 G = 9.80665
@@ -77,7 +77,7 @@ def convert(part: str, seconds: float = 10.0) -> list[Path]:
     J: dict[str, np.ndarray] = {}
     for s, S in (("l", "L"), ("r", "R")):
         hip = z[f"jointAngles__{S}HipAngles"] * D
-        knee = z[f"jointAngles__{S}KneeAngles"] * D
+
         ank = z[f"jointAngles__{S}AnkleAngles"] * D
         # Geometry, not PiG's hip and knee angles: PiG's knee centre (KNE marker + knee width) differs
         # from the mid-epicondyle centre, and borrowing its angles put the model's knee 41 mm lateral of
@@ -93,7 +93,7 @@ def convert(part: str, seconds: float = 10.0) -> list[Path]:
         kf = np.arccos(np.clip(np.sum(u * v, axis=1), -1, 1))
         # Hip rotation: the one that puts the shank in the body's knee plane. Undefined with the knee
         # straight, so it blends into PiG's rotation below 25 deg of flexion.
-        cf, sf, ca, sa = np.cos(flex), np.sin(flex), np.cos(add), np.sin(add)
+        cf, sf = np.cos(flex), np.sin(flex)
         s0 = np.empty_like(v)
         for i in range(len(v)):
             Ry = np.array([[cf[i], 0, -sf[i]], [0, 1, 0], [sf[i], 0, cf[i]]])  # rotation by -flex about y
@@ -150,6 +150,7 @@ def convert(part: str, seconds: float = 10.0) -> list[Path]:
 def _profile_mm(thigh: float, shank: float) -> dict:
     """Scale every ANSUR p50 length by the leg ratio, then set the leg exactly."""
     import json
+
     from anvil_motion.wearer.profile import DATA
     base = json.loads((DATA / "profiles" / "ansur2-male-p50.json").read_text())["mm"]
     r = (thigh + shank) / ((base["trochanterionheight"] - base["lateralmalleolusheight"]) / 1000)

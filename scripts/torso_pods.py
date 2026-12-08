@@ -20,9 +20,9 @@ import numpy as np
 import trimesh
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from anvil_motion.wearer import build, load  # noqa: E402
-from anvil_motion.wearer import mj as W  # noqa: E402
-from anvil_motion.wearer.loft import loft  # noqa: E402
+from anvil_motion.wearer import build, load
+from anvil_motion.wearer import mj as W
+from anvil_motion.wearer.loft import loft
 
 STL = Path("/mnt/anvil/suit-torso/stl")
 D = np.pi / 180

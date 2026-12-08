@@ -88,6 +88,7 @@ class Service:
             "wearer.profiles": self.wearer_profiles,
             "wearer.get": self.wearer_get,
             "wearer.set": self.wearer_set,
+            "wearer.clips": self.wearer_clips,
             "motion.study_validate": self.study_validate,
             "run.start": self.run_start,
             "run.pause": self.run_pause,
@@ -507,6 +508,12 @@ class Service:
         from .wearer import presets
         return [p.summary() for p in presets()]
 
+    async def wearer_clips(self) -> list:
+        """The motion clips a study's wearer can play: {id, task, dataset, licence, subject, duration_s, fps,
+        has_grf}."""
+        from .wearer import clips
+        return [clips.load(c).summary() for c in clips.available()]
+
     async def wearer_get(self, profile: Any = None, meshes: bool = True) -> dict:
         """The body built from a profile (default: the session's, else ANSUR II male p50): segments with
         their meshes in the segment frame, joints with ranges and sources, mount sites, and the assumptions
@@ -713,6 +720,18 @@ class Service:
             except ConditionError as e:
                 raise RpcError("validation", str(e)) from e
         c = self._compile(st, overrides) if st else None
+        wmotion = ((st or {}).get("wearer") or {}).get("motion")
+        if wmotion:
+            # A study that plays a clip: the body is rebuilt for this run with a driven root (wearer_drive.py).
+            from .wearer import ProfileError, clips as wclips, load as wload
+            base_w = dict(spec_run.get("wearer") or {})
+            prof = (st.get("wearer") or {}).get("profile") or base_w.get("profile") or "ansur2-male-p50"
+            try:
+                wload(prof)
+                wclips.load(wmotion["clip"])
+            except (ProfileError, FileNotFoundError, KeyError, TypeError) as e:
+                raise RpcError("validation", f"wearer: {e}") from e
+            spec_run = {**spec_run, "wearer": {**base_w, "profile": prof, "root": "driven", "motion": wmotion}}
         import time as _time
         run_id = f"r{_time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
         from .context import ContextError, with_context
@@ -776,7 +795,14 @@ class Service:
         t_end = (c.t_end if c else (duration or 5.0))
         controls = [{k: v for k, v in d.items() if not k.endswith("_si")} for d in (c.controls.values() if c else [])]
         board_inputs = await self._board_inputs(c.couple) if (c and c.couple and interactive) else []
-        return {"run_id": run_id, "series": c.series() if c else [], "t_end": t_end, "controls": controls,
+        w_series = []
+        wbody = getattr(getattr(built, "built", built), "wearer", None)
+        if wmotion and wbody is not None:
+            w_series = [{"name": f"wearer.moment:{j.name}", "unit": "N*m"} for j in wbody.joints
+                        if not j.coupled_to and j.kind == "hinge"]
+            w_series += [{"name": "wearer.support_force", "unit": "N"}, {"name": "wearer.support_force_z", "unit": "N"},
+                         {"name": "wearer.clip_t", "unit": "s"}]
+        return {"run_id": run_id, "series": (c.series() if c else []) + w_series, "t_end": t_end, "controls": controls,
                 "condition_parameters": _condition_parameters(st),
                 "board_inputs": board_inputs,
                 "replaying": replay_inputs, "inputs_replayed": len(replay or []), "warnings": disk_warnings}
@@ -1236,7 +1262,7 @@ CONTRACT_REV = "r82"
 FEATURES = {
     "seats.stable_ids", "seat.suggest", "seat.clearance", "bonds", "threads", "fasteners", "end_play",
     "overlap_screen", "run.render", "render.captions", "render.floor", "prescribe", "tables",
-    "wearer", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
+    "wearer", "wearer.clips", "wearer.motion", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
     "runs.list", "runs.prune", "run.record_shapes", "motion.status.starting", "child_process_runs",
 }
 

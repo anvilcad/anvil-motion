@@ -75,6 +75,7 @@ class Built:
     warnings: list[str]
     context: dict = field(default_factory=dict)  # context body id -> keyframes [(t, pos, quat)] (study "context")
     wearer: Any = None  # wearer.BodyDef when the assembly carries a wearer (CR-motion-4)
+    wearer_cfg: dict = field(default_factory=dict)  # the assembly's "wearer" block (profile, root, motion)
 
     def joint_qadr(self, jid: str) -> list[tuple[int, int, int]]:
         """[(mj joint id, qpos adr, dof adr)] for an assembly joint."""
@@ -365,7 +366,7 @@ def build(asm: dict, options: dict | None = None) -> Built:
             jn = wmj.name(wj.name)
             jmaps[jn] = JointMap(jn, wj.kind, [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, jn)],
                                  child=wmj.name(wj.segment))
-    return Built(model, spec, body_of, jmaps, free, rest, warnings, context, wearer)
+    return Built(model, spec, body_of, jmaps, free, rest, warnings, context, wearer, dict(asm.get("wearer") or {}))
 
 
 def joint_sign(b: Built, jid: str) -> float:
