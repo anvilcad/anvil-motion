@@ -306,3 +306,29 @@ def test_drag_within_30_ms_with_body_and_20_parts():
             times.append(dr.drag(inst, {"pos": tgt}, grab=grab)["ms"])
         worst = max(worst, float(np.median(times)))
     assert worst <= 30.0, worst
+
+
+def test_rest_pose_arms_clear_the_hips(body):
+    """Hanging straight, the p50 hand sat 54 mm inside the thigh. The rest pose abducts the shoulders just
+    enough to clear pelvis, waist and thigh by 10 mm (5.5 / 6.5 / 9 deg for p5 / p50 / p95)."""
+    from anvil_motion.drag import Dragger
+    from anvil_motion.model import build as mbuild
+    from anvil_motion.suitfit import Fit
+    from anvil_motion.wearer.loft import loft
+    deg = np.degrees(body.rest["shoulder_abd_r"])
+    assert 3 <= deg <= 12 and body.rest["shoulder_abd_l"] == body.rest["shoulder_abd_r"]
+    f = Fit(body, [], {})
+    f.pose()  # rest pose by default
+    for seg in ("forearm_r", "hand_r", "forearm_l", "hand_l"):
+        V, _ = loft(body.segments[seg].sections)
+        R, p = f.T(seg)
+        pts = (R @ (V - body.segments[seg].origin).T).T + p
+        for other in ("pelvis", "lumbar", f"thigh_{seg[-1]}"):
+            assert f.sdf(other, pts)[0].min() >= 0.0099, (seg, other)
+    assert any("rest pose" in a for a in body.assumptions)
+    if body.profile.id == "ansur2-male-p50":
+        B = mbuild({"instances": [], "wearer": {"profile": "ansur2-male-p50"}})
+        dr = Dragger(B)
+        m = B.model
+        q = dr.d.qpos[m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "wearer.shoulder_abd_r")]]
+        assert q == pytest.approx(body.rest["shoulder_abd_r"])

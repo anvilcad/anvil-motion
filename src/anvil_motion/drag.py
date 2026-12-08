@@ -36,6 +36,12 @@ class Dragger:
         hs = (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE))
         self.limited = [j for j in range(m.njnt) if m.jnt_limited[j] and int(m.jnt_type[j]) in hs]
         self.seat_of_joint = {j: sid for sid, jm in built.joints.items() for j in jm.mj_joints}
+        # a wearer starts in its rest pose (the arms clear of the hips), not the built one
+        for jn, ang in (getattr(getattr(built, "wearer", None), "rest", None) or {}).items():
+            jid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "wearer." + jn)
+            if jid >= 0:
+                self.d.qpos[m.jnt_qposadr[jid]] = ang
+        mujoco.mj_kinematics(m, self.d)
         # A coupled joint is not a free variable: it is eliminated from the solve and set from its master
         # after every step. Kept as a soft row instead, a straight knee (where the slide has a vertical
         # Jacobian and the hinge none) jammed the solve: it pushed the slide against the coupling.

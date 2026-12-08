@@ -56,3 +56,35 @@ def signed_volume(V: np.ndarray, F: np.ndarray) -> float:
 def ring_perimeter(row, n: int = 720) -> float:
     r = _ring(row, n)
     return float(np.linalg.norm(np.roll(r, -1, axis=0) - r, axis=1).sum())
+
+
+def section_sdf(rows: list, local: np.ndarray) -> np.ndarray:
+    """Signed distance (m, + outside) from points to a loft of "z" rows, the points given in the same (standing)
+    coordinates as the rows. The ellipse at each point's height is interpolated between the rows and the
+    point's distance to it is solved exactly in that plane (Newton on the ellipse parameter); the loft's slope
+    is neglected (sub-mm near the skin, checked against trimesh in tests). Beyond the loft's ends the vertical
+    overshoot is combined in; inside near an end cap, the cap is nearer."""
+    Z = np.array([r[1] for r in rows])
+    order = np.argsort(Z)
+    Z = Z[order]
+    A = np.array([r[2] for r in rows])[order]
+    B = np.array([r[3] for r in rows])[order]
+    CX = np.array([r[4] for r in rows])[order]
+    CY = np.array([r[5] for r in rows])[order]
+    z = local[:, 2]
+    zc = np.clip(z, Z[0], Z[-1])
+    a, b = np.interp(zc, Z, A), np.interp(zc, Z, B)
+    x, y = local[:, 0] - np.interp(zc, Z, CX), local[:, 1] - np.interp(zc, Z, CY)
+    ax, ay = np.abs(x), np.abs(y)
+    t = np.arctan2(a * ay, b * ax)
+    for _ in range(8):
+        ct, st = np.cos(t), np.sin(t)
+        F = (a * a - b * b) * ct * st - ax * a * st + ay * b * ct
+        dF = (a * a - b * b) * (ct * ct - st * st) - ax * a * ct - ay * b * st
+        t = np.clip(t - F / np.where(np.abs(dF) > 1e-12, dF, 1e-12), 0.0, np.pi / 2)
+    dist = np.hypot(ax - a * np.cos(t), ay - b * np.sin(t))
+    inside = (x / a) ** 2 + (y / b) ** 2 < 1.0
+    radial = np.where(inside, -dist, dist)
+    dz = np.maximum(Z[0] - z, 0) + np.maximum(z - Z[-1], 0)
+    cap = np.minimum(z - Z[0], Z[-1] - z)
+    return np.where(dz > 0, np.hypot(np.maximum(radial, 0), dz), np.where(radial < 0, np.maximum(radial, -cap), radial))

@@ -41,6 +41,9 @@ class Player:
         d.qpos[a:a + 3] = root_pos
         d.qpos[a + 3:a + 7] = root_quat
         clamped = {}
+        for c, v in (self.body.rest or {}).items():
+            if c not in channels:
+                d.qpos[self.adr[c]] = v
         for c, v in zip(channels, q):
             lo, hi = self.rng[c]
             vv = min(max(v, lo), hi)

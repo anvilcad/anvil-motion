@@ -108,6 +108,7 @@ class BodyDef:
     landmarks: dict[str, np.ndarray]
     assumptions: list[str]
     sole: float  # shoe sole thickness, m
+    rest: dict = field(default_factory=dict)  # joint -> angle of the rest pose (the arms clear the hips)
 
     @property
     def mass(self) -> float:
@@ -370,6 +371,10 @@ def build(profile: Profile, sole: float = 0.030) -> BodyDef:
     sites = _sites(P, L, A)
     A = list(dict.fromkeys(A))
     body = BodyDef(P, segs, joints, sites, L, A, s0)
+    body.rest = _rest_pose(body)
+    A.append(f"rest pose: shoulders abducted {np.degrees(body.rest['shoulder_abd_r']):.1f} deg, the smallest angle "
+             f"at which the hanging arm clears the hip, waist and thigh skin by {ARM_CLEAR * 1000:.0f} mm "
+             "(geometric, not an anatomical norm)")
     vc = volume_check(body)
     if not vc["ok"]:
         body.assumptions.append(
@@ -378,6 +383,44 @@ def build(profile: Profile, sole: float = 0.030) -> BodyDef:
             f"({100 * vc['error']:+.0f} %; checked to 10 %): the masses follow the profile's mass, the "
             "surfaces its circumferences")
     return body
+
+
+ARM_CLEAR = 0.010  # m
+
+
+def _rest_pose(body: BodyDef) -> dict:
+    """The arms hang straight down in the built pose, and then the p50 hand sits 54 mm inside the thigh (both
+    are ellipse lofts). The rest pose abducts each shoulder just enough to clear pelvis, lumbar and that side's
+    thigh by ARM_CLEAR: 5.5 / 6 / 8 deg at p5 / p50 / p95 (measured when written). The upper arm's top 30 %
+    is left out: it overlaps the thorax at any angle, which is the shoulder joint itself."""
+    from .loft import loft, section_sdf
+    rest = {}
+    for side in SIDES:
+        j = next(jt for jt in body.joints if jt.name == f"shoulder_abd_{side}")
+        ax = j.axis / np.linalg.norm(j.axis)
+        sj = body.landmarks[f"sjc_{side}"]
+        pts = []
+        for seg in (f"upperarm_{side}", f"forearm_{side}", f"hand_{side}"):
+            V, _F = loft(body.segments[seg].sections)
+            if seg.startswith("upperarm"):
+                top = body.segments[seg].origin[2]
+                V = V[V[:, 2] < top - 0.3 * (top - body.landmarks[f"ejc_{side}"][2])]
+            pts.append(V)
+        P = np.vstack(pts) - sj
+        others = [body.segments[n].sections for n in ("pelvis", "lumbar", f"thigh_{side}")]
+        angle = 0.0
+        for deg in np.arange(0.0, 30.01, 0.5):
+            a = np.radians(deg)
+            K = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
+            R = np.eye(3) + np.sin(a) * K + (1 - np.cos(a)) * K @ K
+            Q = (R @ P.T).T + sj
+            if min(section_sdf(rows, Q).min() for rows in others) >= ARM_CLEAR:
+                angle = a
+                break
+        else:
+            angle = np.radians(30.0)
+        rest[f"shoulder_abd_{side}"] = float(angle)
+    return rest
 
 
 DENSITY = 1060.0  # kg/m3, whole body [est: underwater-weighing range for adult men is about 1.03-1.09]

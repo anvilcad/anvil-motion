@@ -72,6 +72,8 @@ class WearerDriver:
         self._eid = np.array([j[3] for j in self.joints], int)
         self._is_root = np.array([n.startswith("root_") for n, *_ in self.joints])
         self._chan_idx = np.array([self.chan.get(n, -1) for n, *_ in self.joints], int)
+        # what a joint the clip does not carry holds: the body's rest pose (arms clear of the hips), else 0
+        self._rest = np.array([(body.rest or {}).get(n, 0.0) for n, *_ in self.joints])
         self.coupled = []
         for j in body.joints:
             if j.coupled_to:
@@ -219,7 +221,7 @@ class WearerDriver:
         k = self.n_root
         v[:k] = r[:k]
         idx = self._chan_idx[k:]
-        v[k:] = np.where(idx >= 0, a[np.maximum(idx, 0)], 0.0)
+        v[k:] = np.where(idx >= 0, a[np.maximum(idx, 0)], self._rest[k:])
         return v
 
     def targets(self, tc: float, w: float = 0.0) -> np.ndarray:
@@ -298,7 +300,13 @@ class WearerDriver:
         h = 1e-3
         self._inited = True
         if self.clip is None:
-            self.hold = d.qpos[self._qa].copy()
+            q = d.qpos[self._qa].copy()
+            k = self.n_root
+            untouched = np.abs(q[k:]) < 1e-12  # still at the built pose: start from the rest pose
+            q[k:] = np.where(untouched, self._rest[k:], q[k:])
+            d.qpos[self._qa] = q
+            mujoco.mj_forward(m, d)
+            self.hold = q
             return
         if self.B is not None:
             w = self._blend_w(ctrl or {})
