@@ -332,3 +332,24 @@ def test_rest_pose_arms_clear_the_hips(body):
         m = B.model
         q = dr.d.qpos[m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "wearer.shoulder_abd_r")]]
         assert q == pytest.approx(body.rest["shoulder_abd_r"])
+
+
+def test_export_leg_skin_for_a_suit_designer(tmp_path):
+    """mech-cf (trial2): separate watertight STLs in the knee frame (y lateral; the right leg mirrored), and the
+    joints that move them, with the knee's gait2392 coupling."""
+    import json as _json
+
+    import trimesh
+
+    from anvil_motion.wearer.export import export
+    info = export("ansur2-male-p50", "right", ("thigh", "shank", "foot"), tmp_path, "mm")
+    meshes = {k: trimesh.load(tmp_path / v["stl"]) for k, v in info["files"].items()}
+    assert all(m.is_watertight and m.volume > 0 for m in meshes.values())
+    assert meshes["thigh"].bounds[0][2] == pytest.approx(0, abs=1) and meshes["thigh"].bounds[1][2] == pytest.approx(408, abs=1)
+    assert meshes["shank"].bounds[0][2] == pytest.approx(-418, abs=1)
+    assert meshes["foot"].bounds[0][2] == pytest.approx(-521, abs=1)  # shoe sole: trial2's SHOE_BOT
+    assert meshes["thigh"].bounds[1][1] > -meshes["thigh"].bounds[0][1]  # lateral (+y) is the thigh top's wide side
+    j = _json.loads((tmp_path / "joints.json").read_text())
+    assert j["knee"]["axis"] == [0.0, 1.0, 0.0] or np.allclose(j["knee"]["axis"], [0, 1, 0])
+    tx, tz = j["knee"]["translation_at_deg"]["120"]
+    assert -30 < tz < -20  # mm: the tibia slides about 26 mm along the thigh by 120 deg

@@ -10,7 +10,6 @@ from pathlib import Path
 
 from . import __version__
 
-
 SPEC_HELP = """\
 A SPEC is a JSON file describing an assembly: its parts as placed, their mass properties and the
 faces motion recognises seats from (a shaft in a bore is a hinge; joints come from geometry).
@@ -131,6 +130,16 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--older-than", help="delete runs older than this, e.g. 7d, 12h, 30m")
     rp.add_argument("--dry-run", action="store_true", help="only show what would be deleted")
     rp.add_argument("--yes", action="store_true", help="do not ask (needed without a terminal)")
+    wr = sub.add_parser("wearer", help="the wearer's body: export its leg skin for a suit designer")
+    wsub = wr.add_subparsers(dest="wearer_cmd", required=True)
+    we = wsub.add_parser("export", help="separate watertight STLs (thigh, shank, foot/shoe) in the knee frame, plus "
+                                        "joints.json with the knee coupling and the ankle and subtalar axes")
+    we.add_argument("--profile", default="ansur2-male-p50", help="a preset id (p5/p50/p95) or a profile JSON file")
+    we.add_argument("--side", default="right", choices=("right", "left"))
+    we.add_argument("--frame", default="knee", choices=("knee",), help="origin on the knee centre, x forward, y lateral, z up")
+    we.add_argument("--segments", default="thigh,shank,foot")
+    we.add_argument("--units", default="mm", choices=("mm", "m"))
+    we.add_argument("--out", required=True)
     rd = sub.add_parser("render", help="a recorded run as a video (mp4) and/or PNG frames")
     rd.add_argument("run", help="the run's directory (<project dir>/.anvil-motion/<project>/runs/<run_id>)")
     rd.add_argument("--mp4", help="write this video file")
@@ -148,6 +157,19 @@ def main(argv: list[str] | None = None) -> int:
     rd.add_argument("--show", help="show these series' values, e.g. tau_lift,th")
     rd.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "wearer":
+        from .wearer.export import export
+        prof = a.profile
+        if prof.endswith(".json"):
+            prof = json.loads(Path(prof).read_text())
+        if prof in ("p5", "p50", "p95"):
+            prof = f"ansur2-male-{prof}"
+        info = export(prof, a.side, [x.strip() for x in a.segments.split(",") if x.strip()], a.out, a.units)
+        for k, v in info["files"].items():
+            print(f"{a.out}/{v['stl']}: {k}, watertight {v['watertight']}")
+        print(f"{a.out}/joints.json: knee centre at the origin; the knee translates "
+              f"{info['knee']['translation_at_deg']['120']} {a.units} (x, z) at 120 deg (gait2392 coupling)")
+        return 0
     if a.cmd == "render":
         from .render import main_cli
         return main_cli(a)
@@ -319,6 +341,7 @@ def _runs(a) -> int:
     """Exit codes: 0 done (or nothing to do), 1 refused or declined, 2 usage."""
     import shutil
     import time as _t
+
     from .records import human, list_runs, parse_age, prune_plan, runs_dirs
     dirs = [d for d in runs_dirs(Path(a.target)) if d.is_dir()]
     if not dirs:
