@@ -43,7 +43,8 @@ def test_project_suits_resolve_and_build():
     assert spec["wearer"]["profile"] == "ansur2-male-p50"
     suit = spec["wearer"]["suit"]
     assert [p["id"] for p in suit["parts"]] == ["cuff", "pack"]
-    assert any("nope" in p for p in spec["wearer_project"]["problems"])  # a dangling instance is reported, not fatal
+    pr = spec["wearer_project"]["problems"]  # a dangling instance is reported, not fatal
+    assert pr == [{"suit": "o2", "part_id": "ghost", "message": pr[0]["message"]}] and "nope" in pr[0]["message"]
     # the instance's pose is applied: the rear shell sits 10 mm higher than its part frame says
     v_inst = np.asarray(suit["parts"][1]["mesh"]["vertices"])
     assert v_inst[:, 2].min() == pytest.approx(-0.330 + 0.010, abs=1e-6)

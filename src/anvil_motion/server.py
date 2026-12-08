@@ -536,8 +536,11 @@ class Service:
         from .suit_model import suits
         raw = getattr(self.s, "raw_spec", None) or {}
         active = (raw.get("wearer_project") or {}).get("active_suit")
+        probs = (raw.get("wearer_project") or {}).get("problems") or []
         proj = [{"id": k, "label": v.get("label", k), "source": "project", "note": "", "preset": False,
-                 "active": k == active, "parts": [p["id"] for p in v.get("parts", [])]}
+                 "active": k == active, "parts": [p["id"] for p in v.get("parts", [])],
+                 # parts left out (a dangling instance, no tessellation): a silently missing part reads as a lighter suit
+                 "problems": [{"part_id": q["part_id"], "message": q["message"]} for q in probs if q.get("suit") == k]}
                 for k, v in (raw.get("wearer_suits") or {}).items()]
         return proj + suits()
 

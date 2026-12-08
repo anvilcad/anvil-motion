@@ -151,8 +151,8 @@ async def _project_wearer(call, wb: dict, asm: dict, spec: dict) -> None:
             if p.get("instance"):
                 inst = insts.get(p["instance"])
                 if inst is None:
-                    problems.append(f"suit {suit.get('id')}: part {p.get('id')} names instance {p['instance']!r}, which "
-                                    "the assembly does not place")
+                    problems.append({"suit": suit.get("id"), "part_id": p.get("id"),
+                                     "message": f"names instance {p['instance']!r}, which the assembly does not place"})
                     continue
                 pid = inst["part"]
                 pose = inst.get("pose") or {}
@@ -162,10 +162,11 @@ async def _project_wearer(call, wb: dict, asm: dict, spec: dict) -> None:
             try:
                 mp, mesh = await part_data(pid)
             except EngineError as e:
-                problems.append(f"suit {suit.get('id')}: part {p.get('id')}: {e}")
+                problems.append({"suit": suit.get("id"), "part_id": p.get("id"), "message": str(e)})
                 continue
             if not mesh:
-                problems.append(f"suit {suit.get('id')}: part {p.get('id')}: the engine gave no tessellation for {pid!r}")
+                problems.append({"suit": suit.get("id"), "part_id": p.get("id"),
+                                 "message": f"the engine gave no tessellation for part {pid!r}"})
                 continue
             V = (R @ np.asarray(mesh["vertices"], float).T).T + t
             I = R @ np.asarray(mp["inertia"], float) @ R.T
