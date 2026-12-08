@@ -27,7 +27,8 @@ from .suit_model import SUN2023, SUN2023_SOURCE
 from .wearer import mj as W
 from .wearer.loft import section_sdf, section_table
 
-CLEAR_EVERY = 10  # steps
+CLEAR_EVERY = 50  # steps: the clearance series at 20 Hz (it was 10 ms and cost 40 % of a suited step)
+NEAR_EVERY = 10  # steps: which contact points are near the skin, refreshed this often
 
 # Bare-skin contact (no foam on the first prototype). Pressure from depth d into the skin over a tissue layer h:
 #   p = E0 (d/h) (1 + (d / (EPS0 h))^2)
@@ -211,7 +212,7 @@ class SuitDriver:
                 mujoco.mj_applyFT(m, d, -F, -T, bid_pos, sb, d.qfrc_applied)
             return
         self._held = []
-        refresh = self.step_no % CLEAR_EVERY == 0
+        refresh = self.step_no % NEAR_EVERY == 0
         for pid, (pts0, area) in self.contact.items():
             p = self.parts[pid]
             bid = self.b.body_of[f"suit.{pid}"]

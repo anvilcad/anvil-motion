@@ -108,7 +108,8 @@ def add_to_spec(spec: mujoco.MjSpec, body, cfg: dict, base: Path | None = None) 
     scale = {"mm": 1e-3, "m": 1.0}[cfg.get("units", "mm")]
     rho, rho_src = _density(cfg.get("material", "aluminium-a356-t6-sand"))
     made: dict = {}
-    info: dict = {"parts": {}, "origin": origin, "density": rho, "density_source": rho_src}
+    info: dict = {"parts": {}, "origin": origin, "density": rho, "density_source": rho_src,
+                  "skin": cfg.get("skin")}  # overrides of suit_run.SKIN (E0, layer thicknesses, ...)
     for part in cfg.get("parts", []):
         pid = part["id"]
         mesh = load_meshes(part, origin, scale, base)
