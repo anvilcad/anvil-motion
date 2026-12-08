@@ -39,6 +39,7 @@ def test_torso_rows_carry_what_is_under_the_tissue():
     assert P["thigh_band"]["under"]["kind"] == "rigid"
     st = P["chest_sternum"]
     assert st["under"]["kind"] == "compliant" and st["tissue_depth_to_bone_m"] == pytest.approx(0.0179)
+    assert "MANUBRIUM" in st["what"] and P["chest_pectoral"]["tissue_depth_to_bone_m"] == pytest.approx(0.024)
     kinds = {s["kind"]: s for s in st["under"]["sets"]}
     assert kinds["quasi_static"]["beta_N_per_m"] == 5490.0 and "Tsitlik" in kinds["quasi_static"]["source"]
     assert "Lobdell" in kinds["impact"]["source"] and len(kinds["impact"]["valid_for"]) == 2

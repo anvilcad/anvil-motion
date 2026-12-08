@@ -166,8 +166,8 @@ peak force, and the force at the deepest deflection), and VC. It reproduces the 
 | Row | Depth to bone | Status |
 |---|---|---|
 | thigh_band, calf, shin_front | 38 / 54 / 9.8 mm | leg: Zheng & Mak 1999, thigh [est] |
-| chest_sternum | 17.9 mm (CT, men) | provisional: citation details unverified |
-| chest_pectoral | 32 mm | upper bound: skin to pleura through the intercostal space, patients over 75 |
+| chest_sternum | 17.9 mm (CT, men) | provisional: measured on the manubrium; a student symposium abstract |
+| chest_pectoral | 24 mm (CT, men, Hsu 2020) | upper bound: skin to pleura through the 4th-5th intercostal space |
 | back_scapular | none | no source found; no law values |
 
 ## Install

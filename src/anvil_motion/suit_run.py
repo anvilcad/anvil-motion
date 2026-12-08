@@ -125,20 +125,23 @@ PATCHES = {  # body patch -> tissue depth to bone (a SKIN key, metres, or None),
                                            "proximal tibia; the crest is likely thinner)"),
                    "under": {**RIGID, "bone": "tibia"}},
     "chest_sternum": {
-        "h": 0.0179, "status": "provisional",
-        "what": ("front midline over the sternum: skin to bone 17.9 +- 8.9 mm, CT, men of normal BMI (n 32), 1.5 cm "
-                 "below the sternal notch (Lemon et al., sternal intraosseous site study; year and DOI unverified, "
-                 "figure from an abstract summary). Over the sternal body it is likely similar or thinner [est]"),
+        "h": 0.0179, "status": "provisional: measured on the manubrium, not the sternal body",
+        "what": ("front midline. 17.9 +- 8.9 mm skin to bone, men of BMI 18.5-25 (women 13.0 +- 6.0), CT, 1.5 cm "
+                 "below the sternal notch, which is the MANUBRIUM, not the sternal body this patch is for (Lemon, "
+                 "Kelly, Gappy, Meram, Paxton, Wayne State Medical Student Research Symposium 2021, "
+                 "digitalcommons.wayne.edu/som_srs/70; not peer reviewed, no DOI). Over the sternal body: no source "
+                 "found"),
         "e0_note": TORSO_E0,
         "under": {"kind": "compliant", "structure": "sternum on the rib cage", "sets": [TSITLIK, LOBDELL_ROW],
                   "note": "the tissue (this row's law) is in series with the chest wall: at d = h it does not stop"}},
     "chest_pectoral": {
-        "h": 0.032, "status": "provisional, upper bound",
-        "what": ("front, about 9 cm off the midline at nipple height, pectoralis over the ribs: 32 +- 10 mm is the "
-                 "chest wall at the 2nd intercostal space, midclavicular line, skin to pleura (Wang et al. 2023, Can "
-                 "Respir J, DOI 10.1155/2023/2602988, CT, 136 patients over 75, mixed sex). Through the intercostal "
-                 "space it includes the intercostal muscle, so over a rib the tissue is thinner by about the rib's "
-                 "depth [est]; no male mid-chest source found"),
+        "h": 0.024, "status": "provisional, upper bound",
+        "what": ("front, about 9 cm off the midline at nipple height (4th-5th intercostal space), pectoralis over "
+                 "the ribs. Chest wall thickness, midclavicular line, skin to pleura, CT, men (n 382, mean BMI "
+                 "24.5): mean 25.5 mm at the 4th intercostal space, 22.0 mm at the 5th; women 31.0 / 29.9 (Hsu, "
+                 "Lin, Ou, Ong, Ma 2020, Emerg Med Int, DOI 10.1155/2020/2070157, Table 1; no SDs). Through the "
+                 "intercostal space it includes the intercostal muscle, so over a rib the tissue is thinner: an "
+                 "upper bound"),
         "e0_note": TORSO_E0,
         "under": {"kind": "compliant", "structure": "ribs and costal cartilage",
                   "sets": [{**TSITLIK, "note": "measured on the sternum; a rib off the midline is likely softer "
