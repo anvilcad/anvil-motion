@@ -110,6 +110,79 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
                 "bonds": asm.get("bonds", []),  # assembly.bond_set (exo-trial M20; engine half by anvil-f8)
                 "studies": studies,
                 "engine_warnings": engine_warnings}
+        wb = got.get("wearer") if isinstance(got, dict) else None
+        if wb:
+            await _project_wearer(call, wb, asm, spec)
         return spec, (doc or {}).get("path")
     finally:
         await ws.close()
+
+
+def _quat_mat(q) -> np.ndarray:
+    import numpy as np
+    w, x, y, z = np.asarray(q, float) / np.linalg.norm(q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+async def _project_wearer(call, wb: dict, asm: dict, spec: dict) -> None:
+    """The project's "wearer" block (CONTRACT 57): its profile, its suits resolved to meshes and mass properties
+    through the engine, and the active suit. A suit part names a project "part" (placed in its part frame) or an
+    assembly "instance" (placed at its pose); either way the coordinates are relative to the suit's origin landmark.
+    Resolved suits go to spec["wearer_suits"]; the profile and the active suit become spec["wearer"]."""
+    import numpy as np
+
+    from .collision import from_tessellation
+    insts = {i["id"]: i for i in asm.get("instances", [])}
+    cache: dict = {}
+
+    async def part_data(pid):
+        if pid not in cache:
+            mp = await call("part.mass_properties", part=pid)
+            tess = await call("geometry.tessellate", part=pid)
+            cache[pid] = (mp, from_tessellation(tess) if isinstance(tess, dict) else None)
+        return cache[pid]
+    resolved: dict = {}
+    problems: list = []
+    for suit in wb.get("suits") or []:
+        parts = []
+        for p in suit.get("parts") or []:
+            if p.get("instance"):
+                inst = insts.get(p["instance"])
+                if inst is None:
+                    problems.append(f"suit {suit.get('id')}: part {p.get('id')} names instance {p['instance']!r}, which "
+                                    "the assembly does not place")
+                    continue
+                pid = inst["part"]
+                pose = inst.get("pose") or {}
+                R, t = _quat_mat(pose.get("quat", [1, 0, 0, 0])), np.asarray(pose.get("pos", [0, 0, 0]), float)
+            else:
+                pid, R, t = p.get("part"), np.eye(3), np.zeros(3)
+            try:
+                mp, mesh = await part_data(pid)
+            except EngineError as e:
+                problems.append(f"suit {suit.get('id')}: part {p.get('id')}: {e}")
+                continue
+            if not mesh:
+                problems.append(f"suit {suit.get('id')}: part {p.get('id')}: the engine gave no tessellation for {pid!r}")
+                continue
+            V = (R @ np.asarray(mesh["vertices"], float).T).T + t
+            I = R @ np.asarray(mp["inertia"], float) @ R.T
+            com = R @ np.asarray(mp["com"], float) + t
+            parts.append({**{k: v for k, v in p.items() if k not in ("part", "instance")},
+                          "mesh": {"vertices": V.tolist(), "triangles": mesh["triangles"]},
+                          "mass_props": {"mass": float(mp["mass"]), "com": com.tolist(), "inertia": I.tolist()},
+                          "mass_source": f"engine part.mass_properties of {pid!r} ({mp.get('density_source', 'its material')})",
+                          "ref": {"part": pid, **({"instance": p["instance"]} if p.get("instance") else {})}})
+        resolved[suit.get("id")] = {"id": suit.get("id"), "label": suit.get("label", suit.get("id")),
+                                    "origin": suit.get("origin", "kjc_l"), "units": "m", "parts": parts,
+                                    "source": "project", "preset": False}
+    spec["wearer_suits"] = resolved
+    spec["wearer_project"] = {"profile": wb.get("profile"), "active_suit": wb.get("active_suit"),
+                              "revision": wb.get("revision"), "problems": problems}
+    if wb.get("profile") or wb.get("active_suit"):
+        w = {"profile": wb.get("profile") or "ansur2-male-p50"}
+        if wb.get("active_suit") in resolved:
+            w["suit"] = resolved[wb["active_suit"]]
+        spec["wearer"] = w

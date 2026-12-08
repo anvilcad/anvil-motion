@@ -56,6 +56,9 @@ def _density(material: str) -> tuple[float, str]:
 
 
 def load_meshes(part: dict, origin: np.ndarray, scale: float, base: Path | None) -> trimesh.Trimesh:
+    if part.get("mesh"):  # resolved from the project through the engine (engine.py): metres, relative to the origin
+        m = part["mesh"]
+        return trimesh.Trimesh(np.asarray(m["vertices"], float) * scale + origin, np.asarray(m["triangles"], int))
     files = part["stl"] if isinstance(part["stl"], list) else [part["stl"]]
     meshes = []
     for f in files:
@@ -109,12 +112,19 @@ def add_to_spec(spec: mujoco.MjSpec, body, cfg: dict, base: Path | None = None) 
     for part in cfg.get("parts", []):
         pid = part["id"]
         mesh = load_meshes(part, origin, scale, base)
-        if not mesh.is_volume:
+        if part.get("mass_props"):  # the engine's own (the part's material and geometry)
+            mpp = part["mass_props"]
+            mp = {"mass": float(mpp["mass"]), "center_mass": np.asarray(mpp["com"], float) * scale + origin,
+                  "inertia": np.asarray(mpp["inertia"], float)}
+            mass_src = part.get("mass_source", "engine part.mass_properties")
+        elif not mesh.is_volume:
             try:
                 mesh.fill_holes()  # needs networkx, which is optional here
             except ImportError:
                 pass
-        if mesh.is_volume:
+        if part.get("mass_props"):
+            pass
+        elif mesh.is_volume:
             mesh.density = rho
             mp = mesh.mass_properties
             mass_src = f"mesh volume x {rho:g} kg/m3 ({rho_src})"

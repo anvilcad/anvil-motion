@@ -197,8 +197,12 @@ class Service:
                 runs_dir = str(pp.parent / ".anvil-motion" / pp.name.split(".")[0] / "runs")
         if spec is None:
             raise RpcError("validation", "no assembly: pass spec, spec_file or engine")
-        if sess.wearer and not spec.get("wearer"):
-            spec = {**spec, "wearer": sess.wearer}
+        if sess.wearer:
+            # the session's wearer.set overrides the project's wearer block (presets, trying a suit before saving it)
+            w = dict(sess.wearer)
+            if isinstance(w.get("suit"), str) and w["suit"] in (spec.get("wearer_suits") or {}):
+                w["suit"] = spec["wearer_suits"][w["suit"]]
+            spec = {**spec, "wearer": {**(spec.get("wearer") or {}), **w}}
         sess.raw_spec = spec
         # where relative paths in a study (a context body's STL) are read from
         sess.base_dir = (Path(spec_file).resolve().parent if spec_file else
@@ -526,10 +530,16 @@ class Service:
         return [clips.load(c).summary() for c in clips.available()]
 
     async def wearer_suits(self) -> list:
-        """The named suits a wearer can wear: [{id, label, source, note, parts}]. Pass the id as "suit" in
-        wearer.set or in a study's wearer block."""
+        """The suits a wearer can wear: the open project's (CONTRACT 57; preset false, source "project", active
+        marked) and motion's presets (preset true, labelled PRESET). Pass the id as "suit" in wearer.set, or in a
+        study's wearer block."""
         from .suit_model import suits
-        return suits()
+        raw = getattr(self.s, "raw_spec", None) or {}
+        active = (raw.get("wearer_project") or {}).get("active_suit")
+        proj = [{"id": k, "label": v.get("label", k), "source": "project", "note": "", "preset": False,
+                 "active": k == active, "parts": [p["id"] for p in v.get("parts", [])]}
+                for k, v in (raw.get("wearer_suits") or {}).items()]
+        return proj + suits()
 
     async def wearer_get(self, profile: Any = None, meshes: bool = True, suit: Any = None) -> dict:
         """The body built from a profile (default: the session's, else ANSUR II male p50): segments with
@@ -553,8 +563,11 @@ class Service:
                 d["mesh"] = {"vertices": (V - s.origin).round(5).tolist(), "triangles": F.tolist()}
             segs.append(d)
         suit_out = None
+        raw = getattr(self.s, "raw_spec", None) or {}
         if suit is None:
-            suit = (self.s.wearer or {}).get("suit")
+            suit = (self.s.wearer or {}).get("suit") or (raw.get("wearer") or {}).get("suit")
+        if isinstance(suit, str) and suit in (raw.get("wearer_suits") or {}):
+            suit = raw["wearer_suits"][suit]  # a project suit, resolved through the engine at load
         if suit is not None:
             # The suit's meshes in each part's own frame: world-aligned with the body standing, origin on the suit's
             # origin landmark (the left knee centre for trial2): the frame motion.frame poses "suit.<id>" in.
