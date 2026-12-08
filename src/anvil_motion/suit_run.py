@@ -100,23 +100,72 @@ def tissue_pressure(depth, h, sk: dict, foam_t: float = 0.0, foam_E: float = 1.0
 
 
 E0_RANGE = {"low": 10.4e3, "default": SKIN["E0"], "high": 89.2e3}  # Zheng & Mak 1999, over sites and postures
-PATCHES = {  # body patch -> its tissue layer to bone (the SKIN key) and what it is
-    "thigh_band": ("h_thigh", "thigh, the cuff band: fat about 10 + muscle about 28 mm over the femur [est]"),
-    "calf": ("h_calf", "back of the shank: Zheng & Mak 1999"),
-    "shin_front": ("h_shin", ("front of the shank, within 45 deg of forward: Zheng & Mak 1999 (medial proximal "
-                              "tibia; the crest is likely thinner)")),
+RIGID = {"kind": "rigid", "note": "bone that does not give at these loads: the tissue bottoms out on it at d = h"}
+TSITLIK = {"kind": "quasi_static", "law": "F = beta D + gamma D^2 (sternal force on the whole chest)",
+           "beta_N_per_m": 5490.0, "beta_sd": 2940.0, "gamma_N_per_m2": 1.08e5, "gamma_sd": 0.41e5,
+           "use": "strap and plate preload, fit, pressing (slow loads, CPR rate 1 Hz and slower)",
+           "source": ("Tsitlik et al. 1983, Crit Care Med 11(9):685-692, PMID 6884048: 10 adults during CPR, "
+                      "60/min, sternal hub")}
+LOBDELL_ROW = {"kind": "impact", "model": "Lobdell lumped thorax (anvil-motion wearer impact; wearer/thorax.py)",
+               "use": "kicks and blows: peak force and deflection come from the lumped run, and that peak is the "
+                      "plate FEA's quasi-static load case",
+               "valid_for": [{"impactor_kg": 19.5, "speed_m_s": 4.92}, {"impactor_kg": 23.1, "speed_m_s": 7.15}],
+               "source": "Lobdell et al. 1973, values from Thunnissen et al. IRCOBI 1994 Table 2",
+               "tissue_note": ("the lumped model has its own skin-and-flesh spring, k12 281 kN/m on a 15 cm impactor "
+                               "(about 1.6e7 Pa/m, impact rate), about 14x this row's quasi-static kw: use this "
+                               "row's law for slow loads and the lumped run for impacts, never both in series")}
+TORSO_E0 = ("E0 borrowed from the leg (Zheng & Mak 1999): no in-vivo indentation modulus was found for the chest; "
+            "paraspinal shear-wave stiffness lying, 22-24 kPa at T3/T7 in young men (Ma et al. 2020, Sensors "
+            "20(24):7317; G or E not stated), sits inside the borrowed range")
+PATCHES = {  # body patch -> tissue depth to bone (a SKIN key, metres, or None), what, what is under it, status
+    "thigh_band": {"h": "h_thigh", "what": "thigh, the cuff band: fat about 10 + muscle about 28 mm over the femur [est]",
+                   "under": {**RIGID, "bone": "femur"}},
+    "calf": {"h": "h_calf", "what": "back of the shank: Zheng & Mak 1999", "under": {**RIGID, "bone": "tibia and fibula"}},
+    "shin_front": {"h": "h_shin", "what": ("front of the shank, within 45 deg of forward: Zheng & Mak 1999 (medial "
+                                           "proximal tibia; the crest is likely thinner)"),
+                   "under": {**RIGID, "bone": "tibia"}},
+    "chest_sternum": {
+        "h": 0.0179, "status": "provisional",
+        "what": ("front midline over the sternum: skin to bone 17.9 +- 8.9 mm, CT, men of normal BMI (n 32), 1.5 cm "
+                 "below the sternal notch (Lemon et al., sternal intraosseous site study; year and DOI unverified, "
+                 "figure from an abstract summary). Over the sternal body it is likely similar or thinner [est]"),
+        "e0_note": TORSO_E0,
+        "under": {"kind": "compliant", "structure": "sternum on the rib cage", "sets": [TSITLIK, LOBDELL_ROW],
+                  "note": "the tissue (this row's law) is in series with the chest wall: at d = h it does not stop"}},
+    "chest_pectoral": {
+        "h": 0.032, "status": "provisional, upper bound",
+        "what": ("front, about 9 cm off the midline at nipple height, pectoralis over the ribs: 32 +- 10 mm is the "
+                 "chest wall at the 2nd intercostal space, midclavicular line, skin to pleura (Wang et al. 2023, Can "
+                 "Respir J, DOI 10.1155/2023/2602988, CT, 136 patients over 75, mixed sex). Through the intercostal "
+                 "space it includes the intercostal muscle, so over a rib the tissue is thinner by about the rib's "
+                 "depth [est]; no male mid-chest source found"),
+        "e0_note": TORSO_E0,
+        "under": {"kind": "compliant", "structure": "ribs and costal cartilage",
+                  "sets": [{**TSITLIK, "note": "measured on the sternum; a rib off the midline is likely softer "
+                                               "locally [est, no source found]"},
+                           {**LOBDELL_ROW, "note": "a sternal hub model; off the midline it is an extrapolation"}]}},
+    "back_scapular": {
+        "h": None, "status": "no tissue-depth source",
+        "what": ("over the scapulae and the paraspinal band. No source found for the tissue depth over the scapula "
+                 "or the paraspinal band; no row law until there is one"),
+        "e0_note": TORSO_E0,
+        "under": {"kind": "compliant", "structure": "scapula sliding on the ribs",
+                  "note": "first pass: the scapula is rigid and slides on compliant ribs; no source found for the "
+                          "posterior chest wall's stiffness or the scapula's sliding resistance",
+                  "sets": []}},
 }
 
 
 def foundation(sk: dict | None = None, n_table: int = 12) -> dict:
     """The skin under a pad as an elastic foundation, from the same law as the contact (tissue_pressure), for an
     FEA that rests a part on the body (anvil wearer export, "contact_foundation"). Keyed by body patch: a patch is a
-    later data row, not a schema change (the torso's chest and back have no source here yet)."""
+    later data row, not a schema change. A patch with no tissue-depth source carries h None and no law values."""
     sk = {**SKIN, **(sk or {})}
     out = {
         "law": "p = E0 (d/h) (1 + (d / (eps0 h))^n), the stiffening factor capped at stiffen_max; d = compression "
-               "(m), h = the patch's tissue depth to bone (m). At d = h the tissue has bottomed out: treat it as a "
-               "rigid stop (bone), not as more spring.",
+               "(m), h = the patch's tissue depth to bone (m). What happens at d = h is the patch's 'under': "
+               "rigid = a stop on bone, not more spring; compliant = the tissue in series with that structure's "
+               "own stiffness (e.g. the chest wall), which keeps moving.",
         "eps0": sk["eps0"], "n": sk["n"], "stiffen_max": sk["stiffen_max"],
         "E0_Pa": dict(E0_RANGE),
         "kt_basis": "tangential Winkler k = G/h with G = E0/3 (nearly incompressible tissue) [est]; the suit sim "
@@ -124,22 +173,25 @@ def foundation(sk: dict | None = None, n_table: int = 12) -> dict:
         "source": SKIN_SOURCE,
         "patches": {},
     }
-    for name, (key, what) in PATCHES.items():
-        h = float(sk[key])
-        d = np.linspace(0.0, h, n_table)
-        rows = []
-        for di in d:
-            ps = [float(tissue_pressure(di, h, {**sk, "E0": e})[0]) for e in E0_RANGE.values()]
-            st = min(1 + (di / h / sk["eps0"]) ** sk["n"], sk["stiffen_max"])
-            tang = sk["E0"] / h * (st + (sk["n"] * (di / h / sk["eps0"]) ** sk["n"] if st < sk["stiffen_max"] else 0))
-            rows.append([round(float(di), 5)] + [round(x, 1) for x in ps] + [round(float(tang), 0)])
-        out["patches"][name] = {
-            "what": what, "tissue_depth_to_bone_m": h,
-            "kw_Pa_per_m": {k: e / h for k, e in E0_RANGE.items()},
-            "kt_Pa_per_m": {k: e / 3 / h for k, e in E0_RANGE.items()},
-            "table_columns": ["d_m", "p_Pa_E0_low", "p_Pa_E0_default", "p_Pa_E0_high", "dp_dd_Pa_per_m_E0_default"],
-            "table": rows,
-        }
+    for name, P in PATCHES.items():
+        h = P["h"]
+        h = float(sk[h]) if isinstance(h, str) else h
+        row = {"what": P["what"], "tissue_depth_to_bone_m": h, "under": P["under"],
+               **({"status": P["status"]} if "status" in P else {}),
+               **({"e0_note": P["e0_note"]} if "e0_note" in P else {})}
+        if h is not None:
+            rows = []
+            for di in np.linspace(0.0, h, n_table):
+                ps = [float(tissue_pressure(di, h, {**sk, "E0": e})[0]) for e in E0_RANGE.values()]
+                st = min(1 + (di / h / sk["eps0"]) ** sk["n"], sk["stiffen_max"])
+                tang = sk["E0"] / h * (st + (sk["n"] * (di / h / sk["eps0"]) ** sk["n"] if st < sk["stiffen_max"] else 0))
+                rows.append([round(float(di), 5)] + [round(x, 1) for x in ps] + [round(float(tang), 0)])
+            row.update({"kw_Pa_per_m": {k: e / h for k, e in E0_RANGE.items()},
+                        "kt_Pa_per_m": {k: e / 3 / h for k, e in E0_RANGE.items()},
+                        "table_columns": ["d_m", "p_Pa_E0_low", "p_Pa_E0_default", "p_Pa_E0_high",
+                                          "dp_dd_Pa_per_m_E0_default"],
+                        "table": rows})
+        out["patches"][name] = row
     return out
 
 

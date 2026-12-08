@@ -151,6 +151,25 @@ in the run process), driver start 17-31 ms, and the first exchange.
 The vertical force alone cannot tell a good mass distribution from a bad one: a pelvis point mass passes
 it too. That is why the fore-aft row exists.
 
+### Body as a support: contact foundation and chest impact
+
+`anvil-motion wearer foundation` prints the skin as an elastic foundation per body patch: kw and kt (Pa/m),
+the tissue depth to bone, a pressure-depth table, and what is under the tissue. `wearer export` writes the same
+into joints.json. Leg patches sit on rigid bone; the chest's sit on the compliant chest wall, with a slow-load set
+(Tsitlik 1983, CPR, F = 54.9 D + 10.8 D^2 N/cm) and an impact set.
+
+`anvil-motion wearer impact --impactor-mass KG --speed M/S [--plate-mass KG --contact-k N/m]` runs Lobdell's
+lumped thorax (1973, values from Thunnissen et al. IRCOBI 1994) and prints the plate FEA's two load cases (the
+peak force, and the force at the deepest deflection), and VC. It reproduces the published model curves within
+6 % (plateau 2.65 / 3.92 kN, max deflection 49.5 / 71 mm at 19.5 kg 4.92 m/s / 23.1 kg 7.15 m/s).
+
+| Row | Depth to bone | Status |
+|---|---|---|
+| thigh_band, calf, shin_front | 38 / 54 / 9.8 mm | leg: Zheng & Mak 1999, thigh [est] |
+| chest_sternum | 17.9 mm (CT, men) | provisional: citation details unverified |
+| chest_pectoral | 32 mm | upper bound: skin to pleura through the intercostal space, patients over 75 |
+| back_scapular | none | no source found; no law values |
+
 ## Install
 
 ```
@@ -175,6 +194,10 @@ anvil-motion run examples/servo-arm.json --study hold # one run: checks and requ
 `uv sync`).
 
 ## Limitations
+
+- **The torso foundation borrows the leg's tissue modulus** (no in-vivo chest indentation source found), and
+  Lobdell's thorax is a hub on the sternum tuned to two impactor conditions: a plate spread over the ribs is
+  stiffer than it, and other masses and speeds are extrapolations (the command says so).
 
 - **Clearance is reported, not simulated.** A 0.1 mm pin in a hole turns like a
   perfect hinge: no backlash, wobble or rattle (docs/AB.md).

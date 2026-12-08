@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--older-than", help="delete runs older than this, e.g. 7d, 12h, 30m")
     rp.add_argument("--dry-run", action="store_true", help="only show what would be deleted")
     rp.add_argument("--yes", action="store_true", help="do not ask (needed without a terminal)")
-    wr = sub.add_parser("wearer", help="the wearer's body: export its leg skin for a suit designer")
+    wr = sub.add_parser("wearer", help="the wearer's body: export its leg skin for a suit designer; a chest impact")
     wsub = wr.add_subparsers(dest="wearer_cmd", required=True)
     we = wsub.add_parser("export", help="separate watertight STLs (thigh, shank, foot/shoe) in the knee frame, plus "
                                         "joints.json with the knee coupling and the ankle and subtalar axes")
@@ -140,6 +140,18 @@ def main(argv: list[str] | None = None) -> int:
     we.add_argument("--segments", default="thigh,shank,foot")
     we.add_argument("--units", default="mm", choices=("mm", "m"))
     we.add_argument("--out", required=True)
+    wsub.add_parser("foundation", help="the skin as an elastic foundation per body patch, as JSON (the same "
+                                       "contact_foundation that wearer export writes into joints.json)")
+    wi = wsub.add_parser("impact", help="a blunt impact on the chest (Lobdell's lumped thorax): peak force, the "
+                                        "deflection at it (a plate FEA's load case), VC")
+    wi.add_argument("--impactor-mass", type=float, required=True, help="kg")
+    wi.add_argument("--speed", type=float, required=True, help="m/s")
+    wi.add_argument("--plate-mass", type=float, default=0.0, help="kg of plate between the impactor and the skin")
+    wi.add_argument("--contact-k", type=float, help="N/m impactor-to-plate contact (a pad); default rigid")
+    wi.add_argument("--k12-scale", type=float, default=1.0,
+                    help="scale on the skin-and-flesh spring (contact area / the 15 cm impactor's, Thunnissen 1994)")
+    wi.add_argument("--profile", default="ansur2-male-p50", help="for the chest depth in VC")
+    wi.add_argument("--json", action="store_true", help="the summary and the series as JSON")
     rd = sub.add_parser("render", help="a recorded run as a video (mp4) and/or PNG frames")
     rd.add_argument("run", help="the run's directory (<project dir>/.anvil-motion/<project>/runs/<run_id>)")
     rd.add_argument("--mp4", help="write this video file")
@@ -157,6 +169,38 @@ def main(argv: list[str] | None = None) -> int:
     rd.add_argument("--show", help="show these series' values, e.g. tau_lift,th")
     rd.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "wearer" and a.wearer_cmd == "foundation":
+        from .wearer.export import _foundation
+        print(json.dumps(_foundation(), indent=1))
+        return 0
+    if a.cmd == "wearer" and a.wearer_cmd == "impact":
+        from .wearer import load as wload
+        from .wearer.thorax import impact
+        prof = wload(f"ansur2-male-{a.profile}" if a.profile in ("p5", "p50", "p95") else a.profile)
+        r = impact(a.impactor_mass, a.speed, a.plate_mass, a.contact_k, a.k12_scale,
+                   chest_depth=prof.mm["chestdepth"] / 1000.0)
+        summ = {k: v for k, v in r.items() if not hasattr(v, "shape")}
+        summ["chest_depth_m"] = prof.mm["chestdepth"] / 1000.0
+        inside = any(abs(a.impactor_mass - c["impactor_kg"]) < 2 and abs(a.speed - c["speed_m_s"]) < 0.5
+                     for c in r["valid_for"])
+        summ["within_tuning"] = inside
+        if a.json:
+            print(json.dumps({**summ, "series": {k: r[k][::5].round(6).tolist() for k in
+                                                  ("t", "force", "deflection", "rate", "vc")}}))
+            return 0
+        print(f"peak force {r['peak_force_N']:.0f} N at {r['deflection_at_peak_m'] * 1e3:.1f} mm chest deflection; "
+              f"max deflection {r['max_deflection_m'] * 1e3:.1f} mm; VC max {r['vc_max_m_s']:.2f} m/s "
+              f"(chest depth {summ['chest_depth_m'] * 1e3:.0f} mm); contact {r['duration_s'] * 1e3:.0f} ms")
+        print(f"plate FEA load cases: (1) {r['peak_force_N']:.0f} N on the impact patch, the chest supporting it at "
+              f"{r['deflection_at_peak_m'] * 1e3:.1f} mm; (2) {r['force_at_max_deflection_N']:.0f} N at the deepest "
+              f"{r['max_deflection_m'] * 1e3:.1f} mm")
+        if not inside:
+            print("note: outside the two conditions the model was tuned to (19.5 kg at 4.92 m/s, 23.1 kg at "
+                  "7.15 m/s): an extrapolation")
+        for n in r["notes"]:
+            print("note:", n)
+        print("source:", r["source"])
+        return 0
     if a.cmd == "wearer":
         from .wearer.export import export
         prof = a.profile
