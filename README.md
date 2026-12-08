@@ -79,6 +79,36 @@ line trace of the sketch and watched globals stream back. Every input is
 recorded with its simulated time, so a run can be replayed exactly, or replayed
 against changed firmware with the same presses. CONTRACT section 55.
 
+## The wearer (CR-motion-4, milestone 1)
+
+A parametric human body that the suit is fitted on and tested with. It has 20 segments and 41 joint
+coordinates, including the knee's coupled tibia slides, and it is built from a profile.
+- **Profiles:** ANSUR II male p5/p50/p95 presets, or any measured columns over a preset.
+- **Masses:** de Leva 1996.
+- **Knee and foot:** OpenSim gait2392's coupled knee (Yamaguchi & Zajac) and its ankle, subtalar and MTP
+  axes (CC-BY 3.0).
+- **Surfaces:** ellipse lofts fitted to ANSUR circumferences, and a shoe.
+- **Mount sites:** named after suit-studio's anchors.
+
+RPCs:
+- `wearer.profiles` lists the presets.
+- `wearer.get {profile?}` returns segments with meshes, joints with ranges and sources, sites, and
+  assumptions.
+- `wearer.set {profile | null, root?}` puts the body into the session's assembly.
+- `drag` on `wearer.<segment>` returns `joint_angles`.
+
+The spec is `docs/CR-motion-4.md`. The tests are `tests/test_wearer.py`. The shipped data is regenerated
+by `scripts/wearer_data.py`.
+
+| Check (p50 unless noted) | Result | Bar |
+|---|---|---|
+| Total and segment masses against de Leva | exact | exact |
+| Hip (trochanter), knee and ankle heights against ANSUR | 899 / 491 / 73 mm, exact | 1 mm |
+| Thigh, lower thigh, calf and ankle circumferences | within 2 % | 2 % |
+| Knee tibia translation against gait2392, 0-120° | within 1 mm (26 mm of travel) | 1 mm |
+| Loft volume x 1.06 g/cm³ against mass (feet excluded) | p50 -6.9 %, p95 -0.4 %, **p5 -12.9 % (flagged)** | 10 % |
+| Drag on the body with 20 parts loaded | under 30 ms | 30 ms |
+
 ## Install
 
 ```
@@ -136,4 +166,16 @@ anvil-motion run examples/servo-arm.json --study hold # one run: checks and requ
 - **The SG90 rating comes from a distributor's sheet** (Rapid Online, read and
   quoted: 1.8 kgf·cm, 0.1 s/60° at 4.8 V). Other listings say 1.2-1.6 kgf·cm, so
   a stall verdict near the limit is uncertain by about 30 %.
+- **The wearer is kinematic** (CR-motion-4). It follows clips or the hand exactly and never balances;
+  its effort will be reported as joint moments, not muscle activity.
+- **The wearer's p5 and p95 presets are per-column percentiles**, so their shape and mass need not
+  belong to one person. p5's surfaces hold 13 % less than its mass, and its body says so in its
+  assumptions.
+- **Wearer estimates** are listed in every body's `assumptions`. They cover hip centres at trochanter
+  height, vertical legs, spine joints on the midline, upper-body ranges, and the shoe and foot offsets.
+  The knee's coupling beyond 120° (where gait2392's data ends) holds the 120° translation, within 3 mm.
+- **Suit backlash is not simulated** (clearance is reported, not modelled; the trial2 criterion is
+  ≤ 1 mm at mid-shin).
+- **trial2's clearance numbers** (-4.5 / 4.7 mm) are reproduced only on trial2's own leg geometry.
+  The wearer's shape differs, so on the wearer they are new results, not reproductions.
 - **ESP32 boards cannot couple** (they cannot lockstep). AVR and RP2040 can.

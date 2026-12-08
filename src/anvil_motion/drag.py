@@ -29,10 +29,19 @@ class Dragger:
         mujoco.mj_kinematics(self.m, self.d)
         m = self.m
         self.connects = [k for k in range(m.neq) if m.eq_type[k] == mujoco.mjtEq.mjEQ_CONNECT]
+        # Joint couplings (the wearer's knee: tibia slides as a quartic of flexion). Drives have no joint2.
+        self.couplings = [k for k in range(m.neq) if m.eq_type[k] == mujoco.mjtEq.mjEQ_JOINT
+                          and m.eq_obj2id[k] >= 0 and m.eq_active0[k]]
         self.welds = [k for k in range(m.neq) if m.eq_type[k] == mujoco.mjtEq.mjEQ_WELD]
         hs = (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE))
         self.limited = [j for j in range(m.njnt) if m.jnt_limited[j] and int(m.jnt_type[j]) in hs]
         self.seat_of_joint = {j: sid for sid, jm in built.joints.items() for j in jm.mj_joints}
+        # A coupled joint is not a free variable: it is eliminated from the solve and set from its master
+        # after every step. Kept as a soft row instead, a straight knee (where the slide has a vertical
+        # Jacobian and the hinge none) jammed the solve: it pushed the slide against the coupling.
+        self.slaves = [(m.jnt_qposadr[m.eq_obj1id[k]], m.jnt_dofadr[m.eq_obj1id[k]],
+                        m.jnt_qposadr[m.eq_obj2id[k]], m.jnt_dofadr[m.eq_obj2id[k]], m.eq_data[k, 0:5].copy())
+                       for k in self.couplings]
 
     def set_qpos(self, qpos: np.ndarray) -> None:
         self.d.qpos[:] = qpos
@@ -53,9 +62,37 @@ class Dragger:
             mujoco.mj_jac(m, d, jp2, None, p2, b2)
             rows.append(jp1 - jp2)
             res.append(p1 - p2)
+        for k in self.couplings:
+            j1, j2 = m.eq_obj1id[k], m.eq_obj2id[k]
+            a1, a2 = m.jnt_qposadr[j1], m.jnt_qposadr[j2]
+            c = m.eq_data[k, 0:5]
+            x = d.qpos[a2] - m.qpos0[a2]
+            row = np.zeros((1, m.nv))
+            row[0, m.jnt_dofadr[j1]] = 1.0
+            row[0, m.jnt_dofadr[j2]] = -(c[1] + 2 * c[2] * x + 3 * c[3] * x ** 2 + 4 * c[4] * x ** 3)
+            rows.append(row)
+            res.append(np.array([d.qpos[a1] - m.qpos0[a1] - (c[0] + c[1] * x + c[2] * x ** 2 + c[3] * x ** 3 + c[4] * x ** 4)]))
         if rows:
             return np.vstack(rows), np.concatenate(res)
         return np.zeros((0, m.nv)), np.zeros(0)
+
+    def _poly(self, c, x):
+        return c[0] + c[1] * x + c[2] * x ** 2 + c[3] * x ** 3 + c[4] * x ** 4
+
+    def _set_slaves(self) -> None:
+        m, d = self.m, self.d
+        for qa, _da, qm, _dm, c in self.slaves:
+            d.qpos[qa] = m.qpos0[qa] + self._poly(c, d.qpos[qm] - m.qpos0[qm])
+
+    def _reduce(self) -> np.ndarray:
+        """T (nv x nv): full dq = T @ reduced dq, with each slave following its master's derivative."""
+        m, d = self.m, self.d
+        T = np.eye(m.nv)
+        for _qa, da, qm, dm, c in self.slaves:
+            x = d.qpos[qm] - m.qpos0[qm]
+            T[da, da] = 0.0
+            T[da, dm] = c[1] + 2 * c[2] * x + 3 * c[3] * x ** 2 + 4 * c[4] * x ** 3
+        return T
 
     def _gp(self, bid):
         return self.d.xpos[bid] + self.d.xmat[bid].reshape(3, 3) @ self._local
@@ -103,7 +140,17 @@ class Dragger:
             b = np.concatenate(e + [-np.sqrt(LOOP_W) * rl])
             if m.nv == 0 or (time.perf_counter() - t0) * 1e3 > budget_ms:
                 break  # the app sends the latest pose only; a partial answer now beats a late one
-            dq = np.linalg.solve(A.T @ A + DAMP * np.eye(m.nv), A.T @ b)
+            if self.slaves:
+                T = self._reduce()
+                Ar = A @ T
+                # Error-scaled damping (Sugihara 2011): a coupled slide gives a straight knee a tiny
+                # vertical Jacobian (its slope, 4 mm/rad), and undamped Gauss-Newton turned a 0.25 m
+                # vertical pull into -59 rad of knee. Damping on the order of the error kills that
+                # near-null direction far from the target and fades as the target is reached.
+                lam = DAMP + float(e[0] @ e[0])
+                dq = T @ np.linalg.solve(Ar.T @ Ar + lam * np.eye(m.nv), Ar.T @ b)
+            else:
+                dq = np.linalg.solve(A.T @ A + DAMP * np.eye(m.nv), A.T @ b)
             # Cap the step: a target far outside the reachable set otherwise makes Gauss-Newton
             # overshoot around a hinge's circle and settle on the wrong side.
             n = np.linalg.norm(dq)
@@ -119,6 +166,7 @@ class Dragger:
                 for j in self.limited:
                     a = m.jnt_qposadr[j]
                     d.qpos[a] = np.clip(d.qpos[a], *m.jnt_range[j])
+                self._set_slaves()
                 if self._cost(bid, tgt, want_rot) < c0:
                     break
                 dq *= 0.5

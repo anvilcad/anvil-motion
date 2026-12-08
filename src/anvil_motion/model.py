@@ -74,6 +74,7 @@ class Built:
     rest: dict[str, Pose]  # assembled world pose per instance
     warnings: list[str]
     context: dict = field(default_factory=dict)  # context body id -> keyframes [(t, pos, quat)] (study "context")
+    wearer: Any = None  # wearer.BodyDef when the assembly carries a wearer (CR-motion-4)
 
     def joint_qadr(self, jid: str) -> list[tuple[int, int, int]]:
         """[(mj joint id, qpos adr, dof adr)] for an assembly joint."""
@@ -326,6 +327,19 @@ def build(asm: dict, options: dict | None = None) -> Built:
                 pr.condim = 1
                 pr.solref = np.array([max(CONTACT_TIMECONST, 2 * spec.option.timestep), 1.0])
 
+    # The wearer (CR-motion-4): a body built from a profile, under the world, never an instance.
+    wearer = None
+    if asm.get("wearer"):
+        from .wearer import build as wbuild, load as wload
+        from .wearer import mj as wmj
+        wcfg = asm["wearer"]
+        try:
+            wdef = wbuild(wload(wcfg.get("profile", "ansur2-male-p50")))
+        except ValueError as e:
+            raise AssemblyError(f"wearer: {e}", where="wearer") from e
+        wmj.add_to_spec(spec, wdef, root=wcfg.get("root", "fixed"), offset=wcfg.get("offset", (0, 0, 0)))
+        wearer = wdef
+
     # Loop closures stiff: MuJoCo's default solref (0.02 s) let a four-bar's loop open
     # 12 mm and its rocker drift 0.7 deg; 2*timestep (the stable minimum) gives 0.07 mm
     # and 0.017 deg (measured, tests/test_model.py::test_four_bar_tracks_freudenstein).
@@ -343,7 +357,15 @@ def build(asm: dict, options: dict | None = None) -> Built:
         jmaps[jid].eq.append(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EQUALITY, name))
     body_of = {k: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, k) for k in insts}
     context = {cid: insts[cid]["context"] for cid in ctx_ids}
-    return Built(model, spec, body_of, jmaps, free, rest, warnings, context)
+    if wearer is not None:
+        from .wearer import mj as wmj
+        for sname in wearer.segments:
+            body_of[wmj.name(sname)] = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, wmj.name(sname))
+        for wj in wearer.joints:
+            jn = wmj.name(wj.name)
+            jmaps[jn] = JointMap(jn, wj.kind, [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, jn)],
+                                 child=wmj.name(wj.segment))
+    return Built(model, spec, body_of, jmaps, free, rest, warnings, context, wearer)
 
 
 def joint_sign(b: Built, jid: str) -> float:

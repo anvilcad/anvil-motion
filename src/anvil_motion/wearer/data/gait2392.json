@@ -1,0 +1,122 @@
+{
+ "source": "OpenSim gait2392 (gait2392_thelen2003muscle.osim, opensim-org/opensim-models)",
+ "licence": "CC-BY 3.0",
+ "credit": "Delp, Loan, Hoy, Zajac, Topp, Rosen, Thelen, Anderson, Seth. Planar knee model of Yamaguchi and Zajac (1989). Anderson and Pandy (1999, 2001).",
+ "frame": "OpenSim: x forward, y up, z right; right leg; metres and radians",
+ "knee_r": {
+  "rotation1": {
+   "axis": [
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "translation1": {
+   "axis": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "x": [
+    -2.0944,
+    -1.74533,
+    -1.39626,
+    -1.0472,
+    -0.698132,
+    -0.349066,
+    -0.174533,
+    0.197344,
+    0.337395,
+    0.490178,
+    1.52146,
+    2.0944
+   ],
+   "y": [
+    -0.0032,
+    0.00179,
+    0.00411,
+    0.0041,
+    0.00212,
+    -0.001,
+    -0.0031,
+    -0.005227,
+    -0.005435,
+    -0.005574,
+    -0.005435,
+    -0.00525
+   ]
+  },
+  "translation2": {
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "x": [
+    -2.0944,
+    -1.22173,
+    -0.523599,
+    -0.349066,
+    -0.174533,
+    0.159149,
+    2.0944
+   ],
+   "y": [
+    -0.4226,
+    -0.4082,
+    -0.399,
+    -0.3976,
+    -0.3966,
+    -0.395264,
+    -0.396
+   ]
+  }
+ },
+ "ankle_r": {
+  "rotation1": {
+   "axis": [
+    -0.10501355,
+    -0.17402245,
+    0.97912632
+   ]
+  }
+ },
+ "subtalar_r": {
+  "rotation1": {
+   "axis": [
+    0.78717961,
+    0.60474746,
+    -0.12094949
+   ]
+  }
+ },
+ "mtp_r": {
+  "rotation1": {
+   "axis": [
+    -0.5809544,
+    0.0,
+    0.81393611
+   ]
+  }
+ },
+ "tibia_r_offset": [
+  0.0,
+  -0.43,
+  0.0
+ ],
+ "talus_r_offset": [
+  -0.04877,
+  -0.04195,
+  0.00792
+ ],
+ "calcn_r_offset": [
+  0.1788,
+  -0.002,
+  0.00108
+ ],
+ "foot_mass": {
+  "talus_r": 0.1,
+  "calcn_r": 1.25,
+  "toes_r": 0.2166
+ }
+}

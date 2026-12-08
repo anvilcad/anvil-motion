@@ -1,0 +1,175 @@
+{
+ "source": "de Leva 1996, J Biomech 29(9):1223-1230, Table 4 (male), via the BMClab transcription github.com/demotu/BMC data/BSPmale_ZdeLeva.txt (CC-BY-4.0)",
+ "columns": "mass: fraction of body mass; com: fraction of the endpoint length from the first endpoint; r_*: radius of gyration as a fraction of the endpoint length",
+ "header": "Segment\tEndpoints\tMass\tCM Long\tRg Sag\tRg Trans\tRg Long",
+ "segments": {
+  "Head": {
+   "endpoints": "VERT-MIDG",
+   "mass": 0.0694,
+   "com": 0.5976,
+   "r_sag": 0.362,
+   "r_trans": 0.376,
+   "r_long": 0.312
+  },
+  "Trunk": {
+   "endpoints": "SUPR-MIDH",
+   "mass": 0.4346,
+   "com": 0.4486,
+   "r_sag": 0.372,
+   "r_trans": 0.347,
+   "r_long": 0.191
+  },
+  "Upper trunk": {
+   "endpoints": "SUPR-XYPH",
+   "mass": 0.1596,
+   "com": 0.2999,
+   "r_sag": 0.716,
+   "r_trans": 0.454,
+   "r_long": 0.659
+  },
+  "Middle trunk": {
+   "endpoints": "XYPH-OMPH",
+   "mass": 0.1633,
+   "com": 0.4502,
+   "r_sag": 0.482,
+   "r_trans": 0.383,
+   "r_long": 0.468
+  },
+  "Lower trunk": {
+   "endpoints": "OMPH-MIDH",
+   "mass": 0.1117,
+   "com": 0.6115,
+   "r_sag": 0.615,
+   "r_trans": 0.551,
+   "r_long": 0.587
+  },
+  "Upper arm": {
+   "endpoints": "SJC-EJC",
+   "mass": 0.0271,
+   "com": 0.5772,
+   "r_sag": 0.285,
+   "r_trans": 0.269,
+   "r_long": 0.158
+  },
+  "Forearm": {
+   "endpoints": "EJC-WJC",
+   "mass": 0.0162,
+   "com": 0.4574,
+   "r_sag": 0.276,
+   "r_trans": 0.265,
+   "r_long": 0.121
+  },
+  "Hand": {
+   "endpoints": "WJC-MET3",
+   "mass": 0.0061,
+   "com": 0.79,
+   "r_sag": 0.628,
+   "r_trans": 0.513,
+   "r_long": 0.401
+  },
+  "Thigh": {
+   "endpoints": "HJC-KJC",
+   "mass": 0.1416,
+   "com": 0.4095,
+   "r_sag": 0.329,
+   "r_trans": 0.329,
+   "r_long": 0.149
+  },
+  "Shank": {
+   "endpoints": "KJC-AJC",
+   "mass": 0.0433,
+   "com": 0.4395,
+   "r_sag": 0.251,
+   "r_trans": 0.246,
+   "r_long": 0.102
+  },
+  "Foot": {
+   "endpoints": "HEEL-TTIP",
+   "mass": 0.0137,
+   "com": 0.4415,
+   "r_sag": 0.257,
+   "r_trans": 0.245,
+   "r_long": 0.124
+  },
+  "Head 2": {
+   "endpoints": "VERT-CERV",
+   "mass": 0.0694,
+   "com": 0.5002,
+   "r_sag": 0.303,
+   "r_trans": 0.315,
+   "r_long": 0.261
+  },
+  "Trunk 2": {
+   "endpoints": "CERV-MIDH",
+   "mass": 0.4346,
+   "com": 0.5138,
+   "r_sag": 0.328,
+   "r_trans": 0.306,
+   "r_long": 0.169
+  },
+  "Trunk 3": {
+   "endpoints": "MIDS-MIDH",
+   "mass": 0.4346,
+   "com": 0.431,
+   "r_sag": 0.384,
+   "r_trans": 0.358,
+   "r_long": 0.197
+  },
+  "Upper trunk 2": {
+   "endpoints": "CERV-XYPH",
+   "mass": 0.1596,
+   "com": 0.5066,
+   "r_sag": 0.505,
+   "r_trans": 0.32,
+   "r_long": 0.465
+  },
+  "Forearm 2": {
+   "endpoints": "EJC-STYL",
+   "mass": 0.0162,
+   "com": 0.4608,
+   "r_sag": 0.278,
+   "r_trans": 0.267,
+   "r_long": 0.122
+  },
+  "Hand 2": {
+   "endpoints": "WJC-DAC3",
+   "mass": 0.0061,
+   "com": 0.3624,
+   "r_sag": 0.288,
+   "r_trans": 0.235,
+   "r_long": 0.184
+  },
+  "Hand 3": {
+   "endpoints": "STYL-DAC3",
+   "mass": 0.0061,
+   "com": 0.3691,
+   "r_sag": 0.285,
+   "r_trans": 0.233,
+   "r_long": 0.182
+  },
+  "Hand 4": {
+   "endpoints": "STYL-MET3",
+   "mass": 0.0061,
+   "com": 0.7948,
+   "r_sag": 0.614,
+   "r_trans": 0.502,
+   "r_long": 0.392
+  },
+  "Shank 2": {
+   "endpoints": "KJC-LMAL",
+   "mass": 0.0433,
+   "com": 0.4459,
+   "r_sag": 0.255,
+   "r_trans": 0.249,
+   "r_long": 0.103
+  },
+  "Shank 3": {
+   "endpoints": "KJC-SPHY",
+   "mass": 0.0433,
+   "com": 0.4524,
+   "r_sag": 0.258,
+   "r_trans": 0.253,
+   "r_long": 0.105
+  }
+ }
+}

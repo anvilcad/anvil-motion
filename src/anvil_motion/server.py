@@ -56,6 +56,7 @@ class Session:
         self.engine: str | None = None
         self.studies: dict[str, dict] = {}
         self.project: str | None = None
+        self.wearer: dict | None = None  # {"profile": id | {...}, "root"?}: added to every assembly loaded
 
 
 class Service:
@@ -84,6 +85,9 @@ class Service:
             "seat.clearance": self.seat_clearance,
             "run.render": self.run_render,
             "drag": self.drag,
+            "wearer.profiles": self.wearer_profiles,
+            "wearer.get": self.wearer_get,
+            "wearer.set": self.wearer_set,
             "motion.study_validate": self.study_validate,
             "run.start": self.run_start,
             "run.pause": self.run_pause,
@@ -191,6 +195,8 @@ class Service:
                 runs_dir = str(pp.parent / ".anvil-motion" / pp.name.split(".")[0] / "runs")
         if spec is None:
             raise RpcError("validation", "no assembly: pass spec, spec_file or engine")
+        if sess.wearer and not spec.get("wearer"):
+            spec = {**spec, "wearer": sess.wearer}
         sess.raw_spec = spec
         # where relative paths in a study (a context body's STL) are read from
         sess.base_dir = (Path(spec_file).resolve().parent if spec_file else
@@ -490,9 +496,79 @@ class Service:
         if instance not in asm.built.body_of:
             raise RpcError("validation", f"no instance {instance!r}")
         r = self.s.dragger.drag(instance, target_pose, grab=grab)
+        if asm.built.wearer is not None:
+            r["joint_angles"] = self._wearer_angles(asm.built, self.s.dragger.d.qpos)
         r["revision"] = asm.revision
         r["stale"] = self._stale(revision)
         return r
+
+    # ------------------------------------------------------------ the wearer (CR-motion-4)
+    async def wearer_profiles(self) -> list:
+        from .wearer import presets
+        return [p.summary() for p in presets()]
+
+    async def wearer_get(self, profile: Any = None, meshes: bool = True) -> dict:
+        """The body built from a profile (default: the session's, else ANSUR II male p50): segments with
+        their meshes in the segment frame, joints with ranges and sources, mount sites, and the assumptions
+        every result made with it carries."""
+        from .wearer import ProfileError, build, load
+        from .wearer.loft import loft
+        if profile is None:
+            profile = (self.s.wearer or {}).get("profile", "ansur2-male-p50")
+        try:
+            body = await asyncio.to_thread(build, load(profile))
+        except ProfileError as e:
+            raise RpcError("validation", str(e)) from e
+        segs = []
+        for s in body.segments.values():
+            d = s.to_dict()
+            d["id"] = "wearer." + s.name
+            d["parent"] = "wearer." + s.parent if s.parent else None
+            if meshes and s.sections:
+                V, F = loft(s.sections)
+                d["mesh"] = {"vertices": (V - s.origin).round(5).tolist(), "triangles": F.tolist()}
+            segs.append(d)
+        return {"profile": body.profile.summary(), "mass": body.mass, "segments": segs,
+                "joints": [{**j.to_dict(), "id": "wearer." + j.name, "segment": "wearer." + j.segment,
+                            **({"coupled_to": "wearer." + j.coupled_to} if j.coupled_to else {})} for j in body.joints],
+                "sites": [{**t.to_dict(), "id": "wearer." + t.name, "segment": "wearer." + t.segment}
+                          for t in body.sites.values()],
+                "assumptions": sorted(set(body.assumptions)), "frame": "x forward, y left, z up; metres; "
+                "standing, shod, shoe sole on z = 0; segment frames world-aligned at standing"}
+
+    async def wearer_set(self, profile: Any = "ansur2-male-p50", root: str = "fixed") -> dict:
+        """Put a wearer into this session's assembly (null removes it). The assembly is rebuilt with the
+        body; with no assembly loaded, the body alone is loaded."""
+        from .wearer import ProfileError, load
+        sess = self.s
+        if root not in ("fixed", "free"):
+            raise RpcError("validation", f"root is 'fixed' or 'free', not {root!r}")
+        if profile is not None:
+            try:
+                load(profile)
+            except ProfileError as e:
+                raise RpcError("validation", str(e)) from e
+        sess.wearer = None if profile is None else {"profile": profile, "root": root}
+        base = getattr(sess, "raw_spec", None)
+        spec = {k: v for k, v in (base or {"name": "wearer", "instances": []}).items() if k != "wearer"}
+        if sess.wearer:
+            spec["wearer"] = sess.wearer
+        r = await self.assembly_load(spec=spec, runs_dir=str(sess.runs_dir) if sess.runs_dir else None)
+        built = sess.asm.built
+        if built.wearer is not None:
+            r["wearer"] = {"profile": built.wearer.profile.summary(), "mass": built.wearer.mass,
+                           "segments": ["wearer." + n for n in built.wearer.segments],
+                           "poses": {k: v for k, v in sess.dragger.poses().items() if k.startswith("wearer.")}}
+        return r
+
+    @staticmethod
+    def _wearer_angles(built, qpos) -> dict:
+        m = built.model
+        out = {}
+        for jid, jm in built.joints.items():
+            if jid.startswith("wearer.") and jm.mj_joints:
+                out[jid] = float(qpos[m.jnt_qposadr[jm.mj_joints[0]]])
+        return out
 
     # ------------------------------------------------------------ studies and runs
     def _study(self, study: Any) -> dict | None:
@@ -1160,7 +1236,7 @@ CONTRACT_REV = "r82"
 FEATURES = {
     "seats.stable_ids", "seat.suggest", "seat.clearance", "bonds", "threads", "fasteners", "end_play",
     "overlap_screen", "run.render", "render.captions", "render.floor", "prescribe", "tables",
-    "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
+    "wearer", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
     "runs.list", "runs.prune", "run.record_shapes", "motion.status.starting", "child_process_runs",
 }
 
