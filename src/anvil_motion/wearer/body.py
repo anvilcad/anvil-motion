@@ -458,17 +458,24 @@ def _lofts(P: Profile, L: dict, segs: dict, s0: float, A: list) -> None:
     for side in SIDES:
         sg = 1 if side == "l" else -1
         hjc, kjc, ajc = L[f"hjc_{side}"], L[f"kjc_{side}"], L[f"ajc_{side}"]
-        tl = hjc[2] - kjc[2]
         sl = kjc[2] - ajc[2]
         at, bt = _ellipse_from_circ(c("thighcircumference"), ASPECT["thigh"])
         # The thighs touch at the crotch: the top section sits lateral enough not to cross the midline.
         cy_top = sg * max(abs(hjc[1]), bt + 0.003)
         alt, blt = _ellipse_from_circ(c("lowerthighcircumference"), ASPECT["thigh"])
         ak, bk = _ellipse_from_circ(knee_circ, ASPECT["knee"])
+        # ANSUR II (Gordon et al. 2014, NATICK/TR-15/007), where each circumference is taken:
+        # - THIGH CIRCUMFERENCE (78): at the gluteal furrow point, "the lowest point of the lowest furrow or
+        #   crease at the juncture of the right buttock and the thigh". Placed at crotch height, the nearest
+        #   measured height (ANSUR has no furrow height).
+        # - LOWER THIGH CIRCUMFERENCE (60): "at the level of the suprapatella landmark", the top of the kneecap.
+        #   ANSUR measures mid-patella height; the top is half a patella above it [est: 23 mm, a 45 mm patella].
+        #   Both trial2's leg and this one first put it 69-70 mm above the knee axis.
         crotch = c("crotchheight") + s0
+        supra = c("kneeheightmidpatella") + s0 + 0.023
         segs[f"thigh_{side}"].sections = [
             ("z", hjc[2], at, bt, 0.0, cy_top), ("z", crotch, at, bt, 0.0, cy_top),
-            ("z", kjc[2] + 0.17 * tl, alt, blt, 0.0, hjc[1]), ("z", kjc[2], ak, bk, 0.0, hjc[1])]
+            ("z", max(supra, kjc[2] + 0.005), alt, blt, 0.0, hjc[1]), ("z", kjc[2], ak, bk, 0.0, hjc[1])]
         ac, bc = _ellipse_from_circ(c("calfcircumference"), ASPECT["calf"])
         aa, ba = _ellipse_from_circ(c("anklecircumference"), ASPECT["ankle"])
         segs[f"shank_{side}"].sections = [
