@@ -1,6 +1,7 @@
 # CR-motion-4: the wearer (a human body the suit is fitted on and tested with)
 
-Status: **design spec for review** (phase 1, no code). Author: anvil-motion-e2, 2026-12-08.
+Status: **accepted by manager-18 (3b43323); revision 1 folds in trial2's answers (trial2-db via manager-18,
+2026-12-08), binding for M3.** Author: anvil-motion-e2, 2026-12-08.
 Reviewers: manager-18 (accepts), manager-22 / trial2-db (trial2's veto), anvil-19 (the app part, section 5).
 
 Bogdan's goal (Discord 1579646256173817978): "the real testing for the suit can be integrated into anvil.
@@ -187,7 +188,9 @@ The suit is an ordinary anvil assembly (trial2's `t2-leg.anvil.json`). A study g
     {"instance": "cuff", "to": "thigh_r", "kind": "cuff",
      "frame": "suit_knee_axis = anatomical_knee_axis @ standing",
      "stiffness": {"trans": ["3.8 kN/m", "3.2 kN/m", "7.2 kN/m"], "rot": ["64 N*m/rad", "15 N*m/rad", "44 N*m/rad"]},
-     "damping": "default", "area": "0.012 m^2"},
+     "damping": "default", "pad": "front_sides_band"},
+    {"instance": "greave_u", "to": "shank_r", "kind": "rest", "over": "eva_sleeve"},
+    {"instance": "rear_shell", "to": "shank_r", "kind": "rest", "over": "eva_sleeve"},
     {"instance": "phone", "to": "chest", "kind": "mount"}
   ]
 }
@@ -203,9 +206,33 @@ The suit is an ordinary anvil assembly (trial2's `t2-leg.anvil.json`). A study g
   1.9-5.7, 0.19-6.2 and 3.7-10.8 kN/m; rotation 28-100, 6-25 and 17-72 N·m/rad [cite: Sun, Baček, Kulić et al.
   2023, PDF read from pdftotext]. The spread is large and person-specific, so stiffness is a **condition**
   (CONTRACT 54) and every cuff result is reported at both ends of the range, not at one number.
-- **Registration.** trial2's frame has its origin on the exo knee axis with the knee straight [file: mech.md].
-  The default fit puts the suit's knee axis on the body's knee axis at standing, then lets the bushings settle
-  to zero force in that pose. A deliberate offset is a condition ("misaligned 10 mm forward").
+- **What trial2 actually straps (trial2-db, binding):**
+  - **Only the thigh cuff is strapped.** It is a rigid front-and-sides band, closed round the thigh back by
+    2 x 38 mm webbing straps with buckles, lined with 10 mm EVA. Strap heights and pad areas are not drawn
+    in trial2's CAD (mech.md:220).
+    - Modelled as **one** bushing over the front-and-sides band only, not the full circumference.
+    - The pad area is the band's inner surface.
+    - Every result carries the flag "assumption: cuff pad = band area, strap layout not drawn".
+  - **The greave and rear calf shell are not strapped.** They hang on the frame: cuff → rails → telescope →
+    struts → sole → floor.
+    - They sit off the shin by a 15 mm air gap over a 15 mm perforated EVA sleeve worn on the shin; the rear
+      calf has a 16 mm gap.
+    - So they are `rest` contacts (the shell's inner skin against the sleeve), never bushings. A bushing
+      would invent a load path the design does not have.
+    - The sleeve is a 15 mm offset surface of the shank loft, part of the body.
+    - Where trial2's documents conflict (build.md H8 bonds the EVA in the shells), mech §1f and
+      interfaces.md:65 hold: the sleeve is on the shin.
+  - **The overshoe** is `rest` on the shoe. The 25 mm heel strap is retention only (0.5 kN), not modelled as
+    a bushing.
+- **Registration (confirmed by trial2-db).**
+  - The suit frame's origin is on the exo knee axis, knee straight, standing.
+  - The pins sit at y ±84 mm, at the lateral femoral epicondyle height (491 mm at p50).
+  - Deployed, the wearer stands on a 29 mm sole plate, which puts the exo knee axis 550 mm above the floor
+    shod (partly an estimate).
+  - The default fit puts the suit's knee axis on the body's knee axis at standing, and the cuff bushing
+    settles to zero force in that pose.
+  - It is a single-pin hinge, so misalignment over the knee angle is expected (3.3).
+  - A deliberate offset is a condition ("misaligned 10 mm forward").
 - **Mounted first:** the cuff (1.145 kg), the upper and lower greave and the rear calf shell, in the frozen
   stowed pose. The overshoe follows as blocks (manager-22's order).
 
@@ -226,7 +253,7 @@ The suit is an ordinary anvil assembly (trial2's `t2-leg.anvil.json`). A study g
   - the distance from the suit knee pin's axis to the body's knee instant axis (the moving tibia of 1.2),
     in mm;
   - the angle between the two axes;
-  - the bushing forces it causes at the cuff and the greave.
+  - the cuff bushing force it causes, and the contact force where the shells press into the EVA sleeve.
 - **Reported as a curve over knee angle**, from 0 to the knee limit. No published "N per mm" bar was found,
   so this is a computed number with the stiffness range attached, not a pass/fail against literature.
 
@@ -254,7 +281,9 @@ The suit is an ordinary anvil assembly (trial2's `t2-leg.anvil.json`). A study g
   swing-phase moments, while thigh and waist mass mostly do not [cite: DOI 10.1249/mss.0b013e31802b3562,
   abstract].
 - **Weight split in stance:** the fraction of the suit's weight going to the floor through its own sole,
-  against what the cuffs carry. This tests trial2's "weightless in stance".
+  against what the cuff carries.
+  - The cuff (1.145 of about 6.8 kg) never reaches the floor, so the best case is about 83 %.
+  - Bar: ≥ 1 − cuff mass / suit mass (trial2-db).
 - **FEA load cases.** `export.load_cases {run_id, at: t | "peaks"}` writes, per suit part:
   - the interface forces at each seat and cuff, on the faces they act on;
   - the part's inertial load (acceleration and angular acceleration).
@@ -279,14 +308,16 @@ The suit is an ordinary anvil assembly (trial2's `t2-leg.anvil.json`). A study g
 
 | Test | Run | Pass |
 |---|---|---|
-| Clearance, deploy and stow | 3.6 sequence | no interference (< -5 mm) with the leg; 0 into the shoe |
+| Clearance, deploy and stow | 3.6 sequence | no interference (< -5 mm) with the leg; 0 into the shoe. The overshoe is labelled "choreographed". Joint-tree path C2 was not re-checked by trial2 on the new pin |
 | Knee ROM, deployed | knee-sweep pose 0→161° | report the first interference angle. trial2 expects about 112°; walk 62, run 105 and sit 90 must pass |
 | Knee ROM, stowed | same | trial2 expects about 125° |
 | Deep squat, kneel | CMU clips plus a 157° / 161° pose | **expected to FAIL** (rear shell top). The result names the part and the angle |
 | Gait | walk and run clips | no interference; lame overlap ≥ 15 mm through the ankle range |
 | Wear | walk, sit-stand, lie (pose), stairs | no interference; cuff force under the screen |
-| Stowed thickness | standing pose, stowed | front ≤ 35, back ≤ 30, medial ≤ 106 mm (measured from the body surface) |
-| Backlash at mid-shin | not simulated: clearance is reported, not modelled (CONTRACT 51.3) | reported as a gap, not tested |
+| Stowed thickness and width | standing pose, stowed | front ≤ 35, back ≤ 30 mm; **width and the medial cap ≤ 106 mm** measured from the body surface. The 241 mm width is unverified: the earlier 258-263 mm hid the medial strut on the inner thigh. This is the most open stow number and an early result for the body model |
+| Sitting, stowed | sitting pose on a chair edge (a rigid edge under the thigh) | report the contact and the pressure under the rear shell. It was sized for 814 N at the chair edge, p95 (struct.md:29) |
+| Backlash at mid-shin | not simulated: clearance is reported, not modelled (CONTRACT 51.3) | criterion ≤ 1 mm; reported as a gap, not tested |
+| Cuff front kick, fixed-inner side kick | FEA, trial2's list | out of scope for motion |
 | Load cases | walk, run, landing | export reproduces struct's strut loads |
 
 ## 5. Playable
@@ -376,8 +407,8 @@ acceleration) and the tolerance is revisited openly, not quietly.
 |---|---|---|
 | -4.5 mm worst leg contact, deploy and stow | the clearance measure on **trial2's leg** | ±0.5 mm |
 | 4.7 mm into the thigh (SDF recheck) | same | ±0.5 mm |
-| Knee deployed limit about 112°, stowed about 125° | on trial2's leg; then reported on my body | ±2° on trial2's leg; on my body, reported with the difference explained |
-| Weightless in stance | 3.5 weight split | report; ≥ 90 % to the floor in mid-stance is trial2's claim to test |
+| Knee deployed limit about 112°, stowed about 125° | measured by trial2 on OPTION 1 geometry | **expectations on option 2, not reproduction targets**: reported, with the difference explained |
+| Weightless in stance | 3.5 weight split | report the number; bar ≥ 1 − cuff mass / suit mass (about 83 %) |
 | Greave drop stop about 1.0 kN | 3.6 | ±10 % of trial2's figure under the same friction |
 | Struct's strut and lug loads at 1.9 / 3.7 kN GRF | export, then an engine solve | ±10 % on the reaction forces |
 
@@ -387,7 +418,7 @@ acceleration) and the tolerance is revisited openly, not quietly.
 |---|---|---|
 | **M1 Legs body** | profiles p5/p50/p95; pelvis and legs in full detail (knee coupling, ankle, subtalar, MTP, lofts, shoe); trunk, head and arms as massed segments; mount sites; `wearer.get`, `wearer.profiles`; IK drag on the body | 6.1 passes; drag ≤ 30 ms with the body plus 20 parts; the body on screen in anvil-19's workspace |
 | **M2 Motion** | Reznick and Camargo walk, stairs and sit-stand clips; CMU squat and kneel retargeted; playback and live clip/speed controls | 6.2 passes; playback ≥ 1x real time with the body and the 4 mounted suit parts; frames at 60 Hz |
-| **M3 Fitting** | cuff, greaves and rear shell attached; clearance, misalignment and cuff forces as series and events; knee ROM sweeps; squat and kneel shown failing with part and angle | 6.3 rows 1-3 pass; every 4-table test has a run; results stated at both ends of the stiffness range |
+| **M3 Fitting** | cuff, greaves and rear shell attached (cuff bushing; greave and rear shell resting on the EVA sleeve); clearance, misalignment and cuff forces as series and events; knee ROM sweeps; squat and kneel shown failing with part and angle | 6.3 rows 1-2 pass and row 3 is reported; every 4-table test has a run; results stated at both ends of the stiffness range |
 | **M4 Loads** | seat loads per task; joint moment deltas; weight split; `export.load_cases` with the engine's agreed form | struct's strut and lug loads reproduced within 10 %; one exported case solved by the engine |
 | **M5 Deploy and stow** | the hand-assisted sequence with hand forces; clearance along the path | trial2's numbers reproduced (6.3); the time and hand force per step reported |
 | **M6 Playable** | anvil-19's panel: profile and clip pickers, live controls with gamepad, overlays, grab-a-joint | anvil-19 confirms through the UI; control to screen ≤ 100 ms (CONTRACT 55 bar) |
