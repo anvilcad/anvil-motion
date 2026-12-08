@@ -59,6 +59,11 @@ class WearerDriver:
             m.eq_solref[eid] = [-1.0 / tc ** 2, -2.0 / tc]
             m.eq_solimp[eid] = [0.9999, 0.9999, 0.001, 0.5, 2.0]
             self.joints.append((n, int(m.jnt_qposadr[jid]), int(m.jnt_dofadr[jid]), eid))
+        self._qa = np.array([j[1] for j in self.joints], int)
+        self._da = np.array([j[2] for j in self.joints], int)
+        self._eid = np.array([j[3] for j in self.joints], int)
+        self._is_root = np.array([n.startswith("root_") for n, *_ in self.joints])
+        self._chan_idx = np.array([self.chan.get(n, -1) for n, *_ in self.joints], int)
         self.coupled = []
         for j in body.joints:
             if j.coupled_to:
@@ -196,17 +201,22 @@ class WearerDriver:
             return min(tc, self.t_end_clip)
         return self.t_lo + (tc - self.t_lo) % (self.t_end_clip - self.t_lo)
 
-    def targets(self, tc: float, w: float = 0.0) -> dict:
+    def _vec(self, r: np.ndarray, a: np.ndarray) -> np.ndarray:
+        """Targets in self.joints order: the root's six, then the hinges (0 where the clip has no channel)."""
+        v = np.zeros(len(self.joints))
+        v[:6] = r
+        idx = self._chan_idx[6:]
+        v[6:] = np.where(idx >= 0, a[np.maximum(idx, 0)], 0.0)
+        return v
+
+    def targets(self, tc: float, w: float = 0.0) -> np.ndarray:
+        """Every driven freedom's value at clip time (or phase) tc, in self.joints order."""
         if self.B is not None:
             r, a = self._phase_targets(tc, w)
             r = r.copy()
             r[0] += self.x_travel
             r[:3] -= self.p_stand
-            out = dict(zip(ROOT, r))
-            for n, *_ in self.joints:
-                if not n.startswith("root_"):
-                    out[n] = a[self.chan[n]] if n in self.chan else 0.0
-            return out
+            return self._vec(r, a)
         tw = self._wrap(tc)
         r, a = self._sample(tw)
         if self.loop and tc >= self.t_end_clip and tw - self.t_lo < self.BLEND:
@@ -219,11 +229,7 @@ class WearerDriver:
         r = r.copy()
         r[0] += self.travel * (tc - self.t_lo)
         r[:3] -= self.p_stand
-        out = dict(zip(ROOT, r))
-        for n, *_ in self.joints:
-            if not n.startswith("root_"):
-                out[n] = a[self.chan[n]] if n in self.chan else 0.0
-        return out
+        return self._vec(r, a)
 
     def speed(self, ctrl: dict) -> float:
         """The playback speed: a number, or a control followed by the same critically damped filter as the
@@ -251,8 +257,7 @@ class WearerDriver:
             t1 = self.targets(self.tc + h * self._cycle_rate(self.tc, w), w)
         else:
             t0, t1 = self.targets(self.tc), self.targets(self.tc + h)
-        for n, qa, da, _e in self.joints:
-            d.qpos[qa], d.qvel[da] = t0[n], (t1[n] - t0[n]) / h
+        d.qpos[self._qa], d.qvel[self._da] = t0, (t1 - t0) / h
         for sa, sd, ma, md, c in self.coupled:
             d.qpos[sa] = np.polynomial.polynomial.polyval(d.qpos[ma], c)
             d.qvel[sd] = np.polynomial.polynomial.polyval(d.qpos[ma], np.polynomial.polynomial.polyder(c)) * d.qvel[md]
@@ -276,27 +281,24 @@ class WearerDriver:
         else:
             tn = self.tc + self.speed(ctrl) * dt
             tgt = self.targets(tn)
-        for n, qa, da, eid in self.joints:
-            q_n, v_n = float(d.qpos[qa]), float(d.qvel[da])
-            a_des = (tgt[n] - q_n) / dt ** 2 - v_n / dt
-            k_, b_ = -float(m.eq_solref[eid, 0]), -float(m.eq_solref[eid, 1])
-            m.eq_data[eid, 0] = q_n + (a_des + b_ * v_n) / k_
+        tv = tgt
+        q_n, v_n = d.qpos[self._qa], d.qvel[self._da]
+        a_des = (tv - q_n) / dt ** 2 - v_n / dt
+        k_, b_ = -m.eq_solref[self._eid, 0], -m.eq_solref[self._eid, 1]
+        m.eq_data[self._eid, 0] = q_n + (a_des + b_ * v_n) / k_
         if self.B is None:
             if self.loop and self._wrap(tn) < self._wrap(self.tc):
                 self.wraps += 1
             self.tc = tn
 
     def after_step(self) -> list[float]:
-        d = self.d
+        d, m = self.d, self.m
         ne = d.nefc
         eq = d.efc_type[:ne] == _EQ
-        ids, f = d.efc_id[:ne], d.efc_force[:ne]
-        force = {}
-        for n, _qa, _da, eid in self.joints:
-            rows = eq & (ids == eid)
-            force[n] = float(f[rows].sum()) if rows.any() else 0.0
-        out = [force[n] for n, *_ in self.joints if not n.startswith("root_")]
-        sup = np.array([force["root_x"], force["root_y"], force["root_z"]])
+        per_eq = np.bincount(d.efc_id[:ne][eq], weights=d.efc_force[:ne][eq], minlength=m.neq)
+        fj = per_eq[self._eid]
+        out = fj[~self._is_root].tolist()
+        sup = fj[:3]
         clip_t = (float(np.interp(self.tc % self.K, np.arange(len(self.EA)), self.EA)) if self.B is not None
                   else self._wrap(self.tc))
         out += [float(np.linalg.norm(sup)), float(sup[2]), clip_t]
