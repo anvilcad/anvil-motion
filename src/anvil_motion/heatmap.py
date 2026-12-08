@@ -101,8 +101,7 @@ class HeatMap:
                     pts = np.vstack([self._world(poses, f"suit.{p}", D) for p, (_, D) in self.suit.items()])
                     dense = (pts, cKDTree(pts))
                 pts, tree = dense
-                dist, idx = tree.query(W)
-                Q = pts[idx]
+                dist, _ = tree.query(W)
                 if key in self.tables:
                     # The contact's depth, seen from the skin: every suit point inside this skin is carried along
                     # the section normal to its foot point on the skin, and a skin vertex takes the deepest point
