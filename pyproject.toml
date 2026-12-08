@@ -35,6 +35,7 @@ dev = [
     "manifold3d>=3.5.5",
     "pytest>=9.2.0",
     "pyyaml>=6.0.4",
+    "rtree>=1.4.1",
 ]
 
 [tool.uv.sources]
