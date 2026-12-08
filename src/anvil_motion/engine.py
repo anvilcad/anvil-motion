@@ -118,7 +118,7 @@ async def fetch_spec(url: str, project: str | None = None) -> tuple[dict, str | 
         await ws.close()
 
 
-def _quat_mat(q) -> np.ndarray:
+def _quat_mat(q):
     import numpy as np
     w, x, y, z = np.asarray(q, float) / np.linalg.norm(q)
     return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
