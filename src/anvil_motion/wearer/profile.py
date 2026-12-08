@@ -14,6 +14,8 @@ from pathlib import Path
 
 DATA = Path(__file__).resolve().parent / "data"
 PRESETS = ("ansur2-male-p5", "ansur2-male-p50", "ansur2-male-p95")
+# Measurements a profile may carry beyond ANSUR's columns (mm): a measured value replaces the estimate.
+EXTRA = {"hjc_separation": "distance between the hip joint centres (else 0.52 x hip breadth, an estimate)"}
 
 
 class ProfileError(ValueError):
@@ -73,7 +75,7 @@ def load(p: str | dict) -> Profile:
     base = _preset(base_id)
     mm = copy.deepcopy(base["mm"])
     for k, v in (p.get("mm") or {}).items():
-        if k not in mm:
+        if k not in mm and k not in EXTRA:
             raise ProfileError(f"profile {p.get('id')}: unknown measurement {k!r} (ANSUR II column names)")
         try:
             mm[k] = float(v)

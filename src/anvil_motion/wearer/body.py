@@ -198,8 +198,12 @@ def build(profile: Profile, sole: float = 0.030) -> BodyDef:
     A.append("xiphoid height = midway between chest (nipple) height and tenth-rib height [est]")
     L["omph"] = np.array([0, 0, z("waistheightomphalion")])
     hjc_z = z("trochanterionheight")
-    hjc_y = 0.26 * P.m("hipbreadth")
-    A.append("hip joint centres at trochanterion height, 0.26 x hip breadth either side of the midline [est]")
+    if "hjc_separation" in P.mm:
+        hjc_y = P.m("hjc_separation") / 2
+        A.append("hip joint centres at trochanterion height [est], their separation measured")
+    else:
+        hjc_y = 0.26 * P.m("hipbreadth")
+        A.append("hip joint centres at trochanterion height, 0.26 x hip breadth either side of the midline [est]")
     L["midh"] = np.array([0, 0, hjc_z])
     kjc_z, ajc_z = z("lateralfemoralepicondyleheight"), z("lateralmalleolusheight")
     A.append("legs vertical in the standing pose: knee and ankle centres straight below the hip centres [est]")

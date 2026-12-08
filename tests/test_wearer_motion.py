@@ -1,0 +1,72 @@
+"""The wearer against measurement (CR-motion-4 6.2): recorded walking played through the body has to
+reproduce the force plates of the same trial, from the body's own mass distribution.
+
+Data: Reznick et al. 2021 (CC0), 5 participants, 10 s of treadmill walking each, converted by
+scripts/reznick_clip.py. No tuning: the body is ANSUR p50 scaled to each subject's thigh and shank.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from anvil_motion.wearer import build, clips, load, play
+
+WALKS = [c for c in clips.available() if c.startswith("reznick-") and "-walk-" in c]
+
+
+def test_there_are_five_subjects():
+    assert len({c.split("-")[1] for c in WALKS}) >= 5
+
+
+@pytest.fixture(scope="module", params=WALKS)
+def checked(request):
+    c = clips.load(request.param)
+    b = build(load(c.meta["profile"]))
+    return c, b, play.grf_check(b, c), play.grf_check(b, c, com=c.root_pos)
+
+
+def test_vertical_grf_matches_the_plates(checked):
+    """Bars from the spec: vertical RMS < 0.10 BW, step peaks within 10 %. Measured when written:
+    RMS 0.019-0.044 BW and peaks within 2.9 % over five subjects (6 Hz low-pass on both)."""
+    c, _b, r, _p = checked
+    assert r["rms_bw"] < 0.10, r["rms_bw"]
+    assert abs(r["peak_error"]) < 0.10, r["peak_error"]
+
+
+def test_mass_distribution_matters_fore_aft(checked):
+    """The vertical check cannot tell a good mass distribution from a bad one: all the mass at the
+    pelvis also passes it (pelvis bounce dominates). Fore-aft, the swinging legs move mass, so the body
+    has to beat a pelvis point mass clearly. Measured: 0.42-0.59 of its error. The residual (about 70 %
+    of the fore-aft signal's spread) is attributed to the missing upper body: this marker set has no
+    arm or trunk markers."""
+    _c, _b, r, p = checked
+    assert r["rms_bw_xyz"][0] < 0.7 * p["rms_bw_xyz"][0], (r["rms_bw_xyz"], p["rms_bw_xyz"])
+
+
+def test_retargeted_joint_centres_follow_the_markers(checked):
+    """Knee and ankle centres of the posed body against the marker-derived centres. Measured when written:
+    knee 8-15 mm, ankle 13-45 mm RMS (AB05's left ankle is the worst). The hips are placed from the same
+    markers (Harrington centres, their separation in the profile), so they agree to 0 mm."""
+    c, b, _r, _p = checked
+    rt = play.retarget_check(b, c)
+    for side in "rl":
+        assert rt[f"hip_{side}"]["rms_mm"] < 2
+        assert rt[f"knee_{side}"]["rms_mm"] < 20
+        assert rt[f"ankle_{side}"]["rms_mm"] < 50
+
+
+def test_clip_metadata_carries_licence_and_assumptions():
+    for cid in WALKS:
+        m = clips.load(cid).meta
+        assert m["licence"] == "CC0"
+        assert m["assumptions"] and m["citation"]
+
+
+def test_sample_interpolates_and_holds():
+    c = clips.load(WALKS[0])
+    p, q, j = c.sample(c.t[3] + 0.005)
+    assert np.allclose(p, 0.5 * (c.root_pos[3] + c.root_pos[4]), atol=1e-6)
+    assert abs(np.linalg.norm(q) - 1) < 1e-12
+    p_end, _, _ = c.sample(1e9)
+    assert np.allclose(p_end, c.root_pos[-1])
