@@ -1,0 +1,17 @@
+{
+ "id": "trial2-o2",
+ "label": "PRESET (demo): trial2 option 2: thigh cuff + shank pack (upper and lower greave, rear calf shell), left leg",
+ "source": "trial2 (BogdanStamenovic/trial2) mech/cad/stl, option 2 v3, as drawn; masses: cuff declared (REPORT.md section 2), pack A356 x mesh volume",
+ "note": "No overshoe or sole yet (trial2 has no complete mechanism for them). The STL paths are on archserver.",
+ "origin": "kjc_l",
+ "units": "mm",
+ "material": "aluminium-a356-t6-sand",
+ "parts": [
+  {"id": "cuff", "stl": "/home/bodas/data/trial2/mech/cad/stl/o2_cuff.stl", "carrier": "bushing:thigh_l",
+   "mass": 1.145, "mass_source": "trial2 REPORT.md section 2 (flared o2 cuff)", "stiffness": "high"},
+  {"id": "pack", "stl": ["/home/bodas/data/trial2/mech/cad/stl/o2_greave_u.stl",
+                         "/home/bodas/data/trial2/mech/cad/stl/o2_greave_l.stl",
+                         "/home/bodas/data/trial2/mech/cad/stl/rear.stl"],
+   "carrier": "pin:cuff", "follow": "knee_flex_l"}
+ ]
+}

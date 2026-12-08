@@ -89,6 +89,7 @@ class Service:
             "wearer.get": self.wearer_get,
             "wearer.set": self.wearer_set,
             "wearer.clips": self.wearer_clips,
+            "wearer.suits": self.wearer_suits,
             "motion.study_validate": self.study_validate,
             "run.start": self.run_start,
             "run.pause": self.run_pause,
@@ -524,7 +525,13 @@ class Service:
         from .wearer import clips
         return [clips.load(c).summary() for c in clips.available()]
 
-    async def wearer_get(self, profile: Any = None, meshes: bool = True) -> dict:
+    async def wearer_suits(self) -> list:
+        """The named suits a wearer can wear: [{id, label, source, note, parts}]. Pass the id as "suit" in
+        wearer.set or in a study's wearer block."""
+        from .suit_model import suits
+        return suits()
+
+    async def wearer_get(self, profile: Any = None, meshes: bool = True, suit: Any = None) -> dict:
         """The body built from a profile (default: the session's, else ANSUR II male p50): segments with
         their meshes in the segment frame, joints with ranges and sources, mount sites, and the assumptions
         every result made with it carries."""
@@ -545,7 +552,29 @@ class Service:
                 V, F = loft(s.sections)
                 d["mesh"] = {"vertices": (V - s.origin).round(5).tolist(), "triangles": F.tolist()}
             segs.append(d)
+        suit_out = None
+        if suit is None:
+            suit = (self.s.wearer or {}).get("suit")
+        if suit is not None:
+            # The suit's meshes in each part's own frame: world-aligned with the body standing, origin on the suit's
+            # origin landmark (the left knee centre for trial2): the frame motion.frame poses "suit.<id>" in.
+            import numpy as np
+
+            from .suit_model import SuitError, load_meshes, resolve
+            try:
+                sc = resolve(suit)
+                origin = np.asarray(body.landmarks[sc.get("origin", "kjc_l")], float)
+                scale = {"mm": 1e-3, "m": 1.0}[sc.get("units", "mm")]
+                suit_out = []
+                for p in sc.get("parts", []):
+                    mesh = await asyncio.to_thread(load_meshes, p, origin, scale, None)
+                    suit_out.append({"id": f"suit.{p['id']}", "carrier": p["carrier"], "follow": p.get("follow"),
+                                     **({"mesh": {"vertices": (np.asarray(mesh.vertices) - origin).round(5).tolist(),
+                                                  "triangles": np.asarray(mesh.faces).tolist()}} if meshes else {})})
+            except (SuitError, KeyError) as e:
+                raise RpcError("validation", f"suit: {e}") from e
         return {"profile": body.profile.summary(), "mass": body.mass, "segments": segs,
+                **({"suit": suit_out} if suit_out is not None else {}),
                 "joints": [{**j.to_dict(), "id": "wearer." + j.name, "segment": "wearer." + j.segment,
                             **({"coupled_to": "wearer." + j.coupled_to} if j.coupled_to else {})} for j in body.joints],
                 "sites": [{**t.to_dict(), "id": "wearer." + t.name, "segment": "wearer." + t.segment}
@@ -553,7 +582,7 @@ class Service:
                 "assumptions": sorted(set(body.assumptions)), "frame": "x forward, y left, z up; metres; "
                 "standing, shod, shoe sole on z = 0; segment frames world-aligned at standing"}
 
-    async def wearer_set(self, profile: Any = "ansur2-male-p50", root: str = "fixed") -> dict:
+    async def wearer_set(self, profile: Any = "ansur2-male-p50", root: str = "fixed", suit: Any = None) -> dict:
         """Put a wearer into this session's assembly (null removes it). The assembly is rebuilt with the
         body; with no assembly loaded, the body alone is loaded."""
         from .wearer import ProfileError, load
@@ -565,7 +594,7 @@ class Service:
                 load(profile)
             except ProfileError as e:
                 raise RpcError("validation", str(e)) from e
-        sess.wearer = None if profile is None else {"profile": profile, "root": root}
+        sess.wearer = None if profile is None else {"profile": profile, "root": root, **({"suit": suit} if suit else {})}
         base = getattr(sess, "raw_spec", None)
         spec = {k: v for k, v in (base or {"name": "wearer", "instances": []}).items() if k != "wearer"}
         if sess.wearer:
@@ -575,7 +604,7 @@ class Service:
         if built.wearer is not None:
             r["wearer"] = {"profile": built.wearer.profile.summary(), "mass": built.wearer.mass,
                            "segments": ["wearer." + n for n in built.wearer.segments],
-                           "poses": {k: v for k, v in sess.dragger.poses().items() if k.startswith("wearer.")}}
+                           "poses": {k: v for k, v in sess.dragger.poses().items() if k.startswith(("wearer.", "suit."))}}
         return r
 
     @staticmethod
@@ -1283,7 +1312,7 @@ CONTRACT_REV = "r82"
 FEATURES = {
     "seats.stable_ids", "seat.suggest", "seat.clearance", "bonds", "threads", "fasteners", "end_play",
     "overlap_screen", "run.render", "render.captions", "render.floor", "prescribe", "tables",
-    "wearer", "wearer.clips", "wearer.motion", "wearer.grab_paused", "wearer.stream", "wearer.suit", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
+    "wearer", "wearer.clips", "wearer.motion", "wearer.grab_paused", "wearer.stream", "wearer.suit", "wearer.suits", "tables.minjerk", "tables.pchip", "tables.cubic", "context", "requirement_literals", "seat_limits.stops",
     "runs.list", "runs.prune", "run.record_shapes", "motion.status.starting", "child_process_runs",
 }
 

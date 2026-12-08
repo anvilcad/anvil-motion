@@ -200,3 +200,23 @@ def test_a_standing_wearer_holds_the_suits_weight_in_the_cuff():
     # pitch from the pack's moment, 4.1 mm at the shin point (measured)
     assert S["wearer.misalign:pack"]["v"][-1] < 0.006
     assert any("Sun, Bacek" in n for n in r["notes"])
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(TRIAL2_STL), reason="trial2's STLs are not on this machine")
+def test_suit_presets_and_meshes_through_the_service():
+    from anvil_motion.server import Service
+
+    async def go():
+        S = Service()
+        presets = await S.wearer_suits()
+        g = await S.wearer_get(suit="trial2-o2")
+        r = await S.wearer_set("ansur2-male-p50", suit="trial2-o2")
+        return presets, g, r
+    presets, g, r = asyncio.run(go())
+    assert presets[0]["preset"] is True and "PRESET" in presets[0]["label"]
+    ids = [p["id"] for p in g["suit"]]
+    assert ids == ["suit.cuff", "suit.pack"]
+    # the meshes are in the part frame: origin on the left knee centre, so the cuff spans the knee upwards
+    V = np.array(g["suit"][0]["mesh"]["vertices"])
+    assert V[:, 2].min() < 0.0 < V[:, 2].max() < 0.3
+    assert "suit.cuff" in r["wearer"]["poses"]

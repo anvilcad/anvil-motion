@@ -69,8 +69,38 @@ def load_meshes(part: dict, origin: np.ndarray, scale: float, base: Path | None)
     return trimesh.util.concatenate(meshes)
 
 
+SUITS = Path(__file__).resolve().parent / "wearer" / "data" / "suits"
+
+
+def suits() -> list[dict]:
+    """Preset suit configs shipped with motion (wearer/data/suits/*.json), for demos: {id, label, source, note,
+    parts: [ids], preset: true}. The source of truth for a user's suit is meant to be their anvil project
+    (manager-18, 2026-12-08); a project section is proposed separately."""
+    import json
+    out = []
+    for f in sorted(SUITS.glob("*.json")):
+        d = json.loads(f.read_text())
+        out.append({"id": d["id"], "label": d.get("label", d["id"]), "source": d.get("source", ""),
+                    "note": d.get("note", ""), "parts": [p["id"] for p in d.get("parts", [])], "preset": True})
+    return out
+
+
+def resolve(cfg) -> dict:
+    """A suit config, or the id of a named one."""
+    import json
+    if isinstance(cfg, str):
+        f = SUITS / f"{cfg}.json"
+        if not f.exists():
+            raise SuitError(f"no suit {cfg!r}; suits: {', '.join(s['id'] for s in suits())}")
+        return json.loads(f.read_text())
+    if not isinstance(cfg, dict):
+        raise SuitError("a suit is a config {origin, parts: [...]} or a suit id")
+    return cfg
+
+
 def add_to_spec(spec: mujoco.MjSpec, body, cfg: dict, base: Path | None = None) -> dict:
     """Adds the suit's bodies. Returns {"parts": {id: {...}}} for suit_run."""
+    cfg = resolve(cfg)
     origin = np.asarray(body.landmarks[cfg.get("origin", "kjc_l")], float)
     scale = {"mm": 1e-3, "m": 1.0}[cfg.get("units", "mm")]
     rho, rho_src = _density(cfg.get("material", "aluminium-a356-t6-sand"))
