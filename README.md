@@ -100,8 +100,8 @@ RPCs:
   run, a finished one (the recorded frame at t) or a paused one (its state now). The values follow `wearer.get`'s
   vertex order. Gap is in m (negative inside), pressure in Pa from the contact's tissue law, static.
   `wearer.get` segment meshes have a ring every 10 mm for this (`loft.densify`, same surface).
-  A call costs about 8 ms for every part, and the first call on a run about 40 ms. A skin vertex takes the suit
-  surface nearest it, which is often the shell's outer face, so skin depths read shallower than the suit's own.
+  A call costs about 12 ms for every part, and the first call on a run about 45 ms. Skin and suit show the same
+  depth for the same contact: each suit point in the skin is projected onto its foot point on the skin.
   Definitions are in `heatmap.py`.
 
 The spec is `docs/CR-motion-4.md`. The tests are `tests/test_wearer.py`. The shipped data is regenerated

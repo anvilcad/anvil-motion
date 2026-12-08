@@ -6,10 +6,11 @@ state of a paused one. Values follow the vertex order of wearer.get's meshes (se
 - A suit part's vertex: gap = signed distance to the nearest of the thigh and shank skin lofts (m, - inside), the
   same section SDF as the contact; pressure = the contact's tissue law at that depth (Pa, static: no ramp, no
   damping, so it is the elastic part of the streamed contact_pressure).
-- A skin vertex: the nearest point of the suit (part vertices plus 1500 surface samples each). gap = the distance
-  to it; where that suit point is inside this segment's skin and the vertex lies over it (within its depth +
-  5 mm), gap = minus its depth and pressure = the tissue law at that depth, else pressure 0. The skin mesh is 32 vertices
-  around and a ring every 10 mm (loft.densify), so a pad's patch is several vertices wide.
+- A skin vertex: where the suit is in the skin under it, the same depth as the suit side. Each suit point (part
+  vertices plus 1500 surface samples each) inside the skin is carried along the skin normal to its foot point on
+  the skin. The vertex then takes the deepest point whose foot lies within 10 mm: gap = minus that depth,
+  pressure = the tissue law at it. Elsewhere gap = the distance to the nearest suit point and pressure 0. The skin
+  mesh is 32 vertices around and a ring every 10 mm (loft.densify), so a pad's patch is several vertices wide.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ from .wearer.loft import densify, loft, section_sdf, section_table
 
 CONTACT_SEGS = ("thigh_l", "shank_l")
 SUIT_SAMPLES = 1500
-OVER = 0.005  # m: a skin vertex takes a suit point's pressure when within its depth + this
+FOOT = 0.010  # m: a skin vertex takes the suit points whose foot on the skin is this close (rings 10 mm apart,
+              # vertices about 17 mm apart around the thigh: every foot point is within 10 mm of one)
 
 
 def _R(q) -> np.ndarray:
@@ -102,10 +104,31 @@ class HeatMap:
                 dist, idx = tree.query(W)
                 Q = pts[idx]
                 if key in self.tables:
-                    sd, h = self._sdf(poses, key, Q)
-                    over = (sd < 0) & (dist <= -sd + OVER)  # the suit point is in the skin, under this vertex
-                    gap = np.where(over, sd, dist)
-                    pr = np.where(over, self._pressure(sd, h), 0.0)
+                    # The contact's depth, seen from the skin: every suit point inside this skin is carried along
+                    # the section normal to its foot point on the skin, and a skin vertex takes the deepest point
+                    # whose foot lands within FOOT of it. The nearest suit point would often be the shell's outer
+                    # face (the skin read -5 mm under a cuff whose inner face is 7.9 mm in).
+                    pos, quat = poses[f"wearer.{key}"]
+                    o = self.body.segments[key].origin
+                    loc = (pts - np.asarray(pos, float)) @ _R(quat) + o
+                    sd, n = section_sdf(self.tables[key], loc, normals=True)
+                    ins = sd < 0
+                    gap, pr = dist.copy(), np.zeros(len(W))
+                    if ins.any():
+                        foot = loc[ins] - sd[ins, None] * n[ins]
+                        depth = -sd[ins]
+                        best = np.zeros(len(W))
+                        hit = np.full(len(W), -1)
+                        sk_tree = cKDTree(self.skin[key] + o)
+                        for k, near in enumerate(sk_tree.query_ball_point(foot, FOOT)):
+                            for v in near:
+                                if depth[k] > best[v]:
+                                    best[v], hit[v] = depth[k], k
+                        on = hit >= 0
+                        if on.any():
+                            h = layer_of(key, n[ins][hit[on]], self.sk)
+                            gap[on] = -best[on]
+                            pr[on] = self._pressure(-best[on], h)
                 else:  # a segment the suit does not touch in this model: the distance only
                     gap, pr = dist, np.zeros(len(W))
             else:

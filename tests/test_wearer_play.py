@@ -355,6 +355,7 @@ def test_heatmap_at_one_moment_of_a_finished_and_a_paused_run(tmp_path):
     assert 1e3 < P["suit.cuff"].max() < 60e3 and P["wearer.thigh_l"].max() > 0
     assert (P["suit.cuff"][G["suit.cuff"] > 0] == 0).all()
     assert G["wearer.thigh_l"].min() > -0.030  # negative only where the suit is in the skin (a hip vertex was -188 mm)
+    assert abs(G["wearer.thigh_l"].min() - G["suit.cuff"].min()) < 0.002  # one contact, one depth (was -5 vs -7.9 mm)
     assert [p["id"] for p in one["parts"]] == ["wearer.thigh_l"]
     assert paused["t"] > 0.5 and any(np.max(p["values"]) > 0 for p in paused["parts"])
     assert warm < 0.5, (cold, warm)
