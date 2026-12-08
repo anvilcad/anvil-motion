@@ -145,6 +145,8 @@ class SuitDriver:
         self.near = {(pid, seg): np.arange(0) for pid in self.parts for seg in ("thigh_l", "shank_l")}
         self.cf = {pid: np.zeros(3) for pid in self.parts}
         self.softened: dict = {}  # part -> contact steps where the patch was softened for stability
+        self.softened_late: dict = {}  # the same, after SETTLE_S only (the interference check)
+        self.deep: dict = {}  # part -> deepest overlap after SETTLE_S, as a fraction of the tissue layer (check())
         self.cp = {pid: 0.0 for pid in self.parts}
         foam = self.skin.get("foam")
         if foam:
@@ -315,6 +317,14 @@ class SuitDriver:
                     pk = pk * f_soft
                     k_eff = k_max
                     self.softened[pid] = self.softened.get(pid, 0) + 1
+                    if d.time >= SETTLE_S:
+                        self.softened_late[pid] = self.softened_late.get(pid, 0) + 1
+                if d.time >= SETTLE_S:
+                    eps_all = depth / h
+                    i = int(np.argmax(eps_all))
+                    if eps_all[i] > self.deep.get(pid, {}).get("ratio", 0.0):
+                        self.deep[pid] = {"ratio": float(eps_all[i]), "depth": float(depth[i]), "layer": float(h[i]),
+                                          "t": float(d.time), "segment": seg}
                 c_eff = 2 * sk["zeta"] * np.sqrt(k_eff * p["mass"])
                 pd = c_eff / (area * len(depth)) * closing
                 ptot = np.maximum(pk + pd, 0.0)
@@ -328,6 +338,33 @@ class SuitDriver:
                 Ttot += T
                 pmax = max(pmax, float(ptot.max()))
             self.cf[pid], self.cp[pid] = Ftot, pmax
+
+    def check(self) -> dict:
+        """The run check "suit_interference": fails when, after SETTLE_S, a part goes deeper into the leg than the
+        soft-tissue layer under it (the model's tissue has bottomed out on bone: the suit is blocked, and its forces
+        and pressures there are not a fit result), or its contact had to be softened for stability."""
+        bad = {pid: v for pid, v in self.deep.items() if v["ratio"] > 1.0}
+        parts = sorted(set(bad) | set(self.softened_late))
+        if parts:
+            msgs = []
+            for pid in parts:
+                v = self.deep.get(pid)
+                m = (f"{pid} {v['depth'] * 1e3:.0f} mm into the {v['segment'].split('_')[0]} at t = {v['t']:.2f} s "
+                     f"(tissue layer {v['layer'] * 1e3:.1f} mm)") if v else pid
+                if pid in self.softened_late:
+                    m += f", contact saturated in {self.softened_late[pid]} contact steps"
+                msgs.append(m)
+            return {"name": "suit_interference", "status": "fail",
+                    "detail": "BLOCKED: the suit is driven into the leg past the soft tissue: " + "; ".join(msgs)
+                              + f" (after the {SETTLE_S:g} s settling window)",
+                    "parts": [{"part": pid, **({k: self.deep[pid][k] for k in ("depth", "t", "segment", "layer")}
+                                               if pid in self.deep else {}),
+                               "saturated_steps": self.softened_late.get(pid, 0)} for pid in parts]}
+        worst = max(self.deep.items(), key=lambda kv: kv[1]["ratio"], default=None)
+        return {"name": "suit_interference", "status": "pass",
+                "detail": ("no suit contact after settling" if worst is None else
+                           f"deepest overlap after settling: {worst[0]} {worst[1]['depth'] * 1e3:.1f} mm into a "
+                           f"{worst[1]['layer'] * 1e3:.1f} mm tissue layer at t = {worst[1]['t']:.2f} s (limit: the layer)")}
 
     def _clearance(self) -> None:
         d = self.d

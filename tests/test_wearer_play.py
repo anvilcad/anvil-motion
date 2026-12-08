@@ -272,3 +272,40 @@ def test_run_start_says_what_a_suited_run_simulates():
     assert any("contact IS simulated" in n and "bare skin" in n for n in notes)
     assert any("not simulated" in n and "overshoe" in n for n in notes)
     assert any("high end" in n for n in notes) and SETTLE_S >= 0.3
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(TRIAL2_STL), reason="trial2's STLs are not on this machine")
+def test_run_start_declares_every_wearer_series_it_streams():
+    """anvil-d6: contact_force/contact_pressure were streamed and stored but not in run.start's series list."""
+    from anvil_motion.server import Service
+
+    async def go():
+        S = Service()
+        await S.wearer_set("ansur2-male-p50", suit="trial2-o2")
+        st = {"id": "walk", "kind": "motion", "time": {"end": "0.2 s", "dt": "1 ms"},
+              "wearer": {"motion": {"clip": CLIP}}}
+        r = await S.run_start(study=st, realtime=False)
+        while S.runs[r["run_id"]]["result"] is None:
+            await asyncio.sleep(0.1)
+        return r, S.runs[r["run_id"]]["result"]
+    r, res = asyncio.run(go())
+    declared = {s["name"] for s in r["series"] if s["name"].startswith("wearer.")}
+    stored = {k for k in res["series"] if k.startswith("wearer.")}
+    assert stored <= declared, stored - declared
+    assert "wearer.contact_pressure:pack" in declared
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(TRIAL2_STL), reason="trial2's STLs are not on this machine")
+@pytest.mark.parametrize("stiffness", ["low", "high"])
+def test_a_suit_driven_into_the_leg_fails_the_run(stiffness):
+    """manager-18/anvil-d6: the squat drove the pack 76 mm into the thigh and the run said ok. Past the tissue layer
+    (or with the contact saturated) after settling, the run check suit_interference fails, at either cuff stiffness.
+    Measured: high end pack 68 mm at 2.60 s, low end 52 mm at 2.46 s, into a 38 mm thigh layer; walks pass (9 mm)."""
+    a = load({"instances": [], "surfaces": [], "wearer": {"profile": "ansur2-male-p50", "root": "driven",
+                                                          "motion": {"clip": "cmu-13_29-squat"}, "suit": _suit(stiffness)}})
+    c = compile_study({"id": "w", "kind": "motion", "time": {"end": "3 s", "dt": "1 ms"}}, a.seat_map, a.instance_ids)
+    r = asyncio.run(Run("w", a.built, c, a.seats, [], RunOptions(realtime=False), faces=a.faces).execute())
+    ch = next(k for k in r["checks"] if k["name"] == "suit_interference")
+    assert r["status"] == "failed_checks" and ch["status"] == "fail", ch
+    pack = next(p for p in ch["parts"] if p["part"] == "pack")
+    assert pack["depth"] > pack["layer"] and 2.0 < pack["t"] < 3.0

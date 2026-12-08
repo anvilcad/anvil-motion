@@ -867,6 +867,8 @@ class Service:
                 w_series += [{"name": "wearer.cuff_force", "unit": "N"}, {"name": "wearer.cuff_force_radial", "unit": "N"},
                              {"name": "wearer.cuff_pressure", "unit": "Pa"}, {"name": "wearer.cuff_torque", "unit": "N*m"}]
                 w_series += [{"name": f"wearer.clearance:{pid}", "unit": "m"} for pid in suit["parts"]]
+                w_series += [{"name": f"wearer.contact_force:{pid}", "unit": "N"} for pid in suit["parts"]]
+                w_series += [{"name": f"wearer.contact_pressure:{pid}", "unit": "Pa"} for pid in suit["parts"]]
                 w_series += [{"name": f"wearer.misalign:{pid}", "unit": "m"} for pid, p in suit["parts"].items()
                              if p["cfg"]["carrier"].startswith("pin")]
         start_notes, settle = [], None

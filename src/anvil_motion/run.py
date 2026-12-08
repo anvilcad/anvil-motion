@@ -1188,6 +1188,8 @@ class Run:
                        + ("" if self.opts.realtime and mode_now[0] != "computing" else
                           "; computed ahead, then played back at true speed" if mode_now[0] == "computing" else "; a batch run")},
         ]
+        if wdrv is not None and wdrv.suit is not None:
+            checks.append(wdrv.suit.check())
         series = {}
         arr = rec_vals[:nrec]
         rec_t = rec_tv[:nrec]
