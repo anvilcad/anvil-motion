@@ -28,7 +28,7 @@ PARTS = [("cuff", STL / "o2_cuff.stl", "segment:thigh_l"),
          ("rear_shell", STL / "rear.stl", "pin:thigh_l:shank_l")]
 
 
-STOWED = Path("/tmp/claude-1000/-mnt-anvil-anvil-motion/a38247b7-66f5-4a7e-aa55-c42863f2983c/scratchpad/stow/stowed.npz")
+STOWED = Path("/mnt/anvil/motion-data/trial2/o2v3_stowed.npz")  # scripts/trial2_stowed_dump.py writes it
 
 
 def stowed_parts(origin):
