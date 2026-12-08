@@ -1198,6 +1198,10 @@ class Run:
             t_list = rec_t[::keep].tolist()
             for k, s_ in enumerate(meta):
                 series[s_["name"]] = {"unit": s_["unit"], "t": t_list, "v": arr[::keep, k].tolist() if arr.size else []}
+        if wdrv is not None and wdrv.suit is not None and wdrv.suit.softened:
+            notes.append("suit contact softened for stability (explicit penalty limit) on "
+                         + ", ".join(f"{k} in {v} contact steps" for k, v in wdrv.suit.softened.items())
+                         + ": the skin pressure there is a lower bound")
         if wdrv is not None and w_rec:
             W_ = np.asarray(w_rec)
             tw = rec_t[: len(W_)]

@@ -117,6 +117,7 @@ class SuitDriver:
         self.tables = {seg: section_table(self.body.segments[seg].sections) for seg in ("thigh_l", "shank_l")}
         self.near = {(pid, seg): np.arange(0) for pid in self.parts for seg in ("thigh_l", "shank_l")}
         self.cf = {pid: np.zeros(3) for pid in self.parts}
+        self.softened: dict = {}  # part -> contact steps where the patch was softened for stability
         self.cp = {pid: 0.0 for pid in self.parts}
         foam = self.skin.get("foam")
         if foam:
@@ -273,6 +274,16 @@ class SuitDriver:
                 closing = -np.einsum("ij,ij->i", v_suit - v_skin, n)  # > 0: moving into the skin
                 # critical damping for this patch: k = sum(dp/dd * area), m = the part's mass
                 k_eff = float((ramp * (k_ser if foam_t > 0 else sk["E0"] / h * stiff) * area).sum())
+                # Stability: an explicit penalty with the force held for CONTACT_EVERY steps diverges once
+                # k dt_c^2 / m nears 1. Deep overlaps at 89 kPa did (a squat threw the pack 2.7 m). Above half of
+                # that the patch is softened, and the run says so: the pressure there is then a lower bound.
+                dt_c = self.dt * CONTACT_EVERY
+                k_max = 0.5 * p["mass"] / dt_c ** 2
+                if k_eff > k_max:
+                    f_soft = k_max / k_eff
+                    pk = pk * f_soft
+                    k_eff = k_max
+                    self.softened[pid] = self.softened.get(pid, 0) + 1
                 c_eff = 2 * sk["zeta"] * np.sqrt(k_eff * p["mass"])
                 pd = c_eff / (area * len(depth)) * closing
                 ptot = np.maximum(pk + pd, 0.0)

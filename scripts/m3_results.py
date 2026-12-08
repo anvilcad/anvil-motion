@@ -31,7 +31,7 @@ def run_one(clip: str, stiff: str, E0: float, seconds: float) -> dict:
     suit["parts"][0]["stiffness"] = stiff
     suit["skin"] = {"E0": E0}
     a = load({"instances": [], "surfaces": [], "wearer": {"profile": "ansur2-male-p50", "root": "driven",
-                                                          "motion": {"clip": clip, "loop": True}, "suit": suit}})
+                                                          "motion": {"clip": clip, "loop": clip.split("-")[2] == "walk"}, "suit": suit}})
     c = compile_study({"id": "m3", "kind": "motion", "time": {"end": f"{seconds} s", "dt": "1 ms"}}, a.seat_map,
                       a.instance_ids)
     t0 = time.perf_counter()
@@ -43,7 +43,8 @@ def run_one(clip: str, stiff: str, E0: float, seconds: float) -> dict:
         x = x[len(x) // 10:]  # skip the contact ramp-in
         return x[np.isfinite(x)]
     out = {"status": r["status"], "wall_s": time.perf_counter() - t0,
-           "fails": [k["name"] for k in r["checks"] if k["status"] == "fail"]}
+           "fails": [k["name"] for k in r["checks"] if k["status"] == "fail"],
+           "softened": any("softened for stability" in n for n in r["notes"])}
     for n in ("wearer.cuff_force", "wearer.cuff_pressure", "wearer.contact_pressure:cuff", "wearer.contact_pressure:pack",
               "wearer.contact_force:cuff", "wearer.contact_force:pack", "wearer.clearance:cuff", "wearer.clearance:pack",
               "wearer.misalign:pack"):
@@ -68,7 +69,9 @@ def main() -> None:
          "al. 2023's low or high stiffness) and shank pack (upper and lower greave + rear calf shell, on the suit's knee "
          "pin, following the knee) on the ANSUR II p50 body, left leg, through each clip. Bare-skin contact on the body's "
          "lofts: p = E0 (d/h)(1 + (d/(0.3 h))^2), at both ends of Zheng & Mak 1999's in-vivo E0 range (10 and 89 kPa).",
-         "", f"Each run {a.seconds:g} s of the clip (looped), the first 10 % (contact ramp-in) left out. Values: median "
+         "", f"Each run {a.seconds:g} s: walks loop; stairs, sit-stand, squat and kneel play once and hold their last "
+         "frame (looping them jumped the body 0.55 m back down the stairs in 0.3 s, a false shock in the first version "
+         "of this table). The first 10 % (contact ramp-in) is left out. Values: median "
          "[min, max].", "",
          "**Not modelled (each overstates or misses something):** no overshoe or sole, so in stance the cuff carries the "
          "pack (cuff force overstated); no foam; arms not checked; the thigh is an ellipse loft (+-5 mm).", ""]
@@ -81,7 +84,8 @@ def main() -> None:
         L.append(f"| {clip} | {stiff} | {E0 / 1e3:.0f} kPa | {f(r['wearer.cuff_force'])} | "
                  f"{f(r['wearer.contact_pressure:cuff'], 1e-3, '{:.1f}')} | {f(r['wearer.contact_pressure:pack'], 1e-3, '{:.1f}')} | "
                  f"{f(r['wearer.clearance:cuff'], 1e3)} | {f(r['wearer.clearance:pack'], 1e3)} | "
-                 f"{f(r['wearer.misalign:pack'], 1e3)} | {r['status']}{' (' + ', '.join(r['fails']) + ')' if r['fails'] else ''} |")
+                 f"{f(r['wearer.misalign:pack'], 1e3)} | {r['status']}{' (' + ', '.join(r['fails']) + ')' if r['fails'] else ''}"
+                 f"{'; BLOCKED: the shell is driven into the leg and the contact saturates (numbers mean blocked, not a pressure)' if r['softened'] else ''} |")
     L += ["", "Screens: sustained cuff pressure discomfort is about 16-34 kPa (Kermavnar 2020, seen only in summaries); "
           "the shin-front layer is 9.8 mm on bone, so a shell reaching it stiffens fast."]
     Path(a.out).write_text("\n".join(L) + "\n")
