@@ -75,6 +75,12 @@ def static_notes(cfg: dict) -> list[str]:
                f"({'over ' + str(float(foam['thickness']) * 1e3) + ' mm of foam' if foam else 'bare skin, no foam'})")
     out.append("not simulated: the overshoe and sole (in stance the cuff carries the pack: cuff force overstated), "
                "strap slip, arms against the suit, muscle activation stiffening the skin")
+    out.append("wearer.clearance:<part> (m): the part's smallest signed gap to the thigh and shank lofts over its "
+               "vertices and surface samples, sampled at 20 Hz from t = 0 (negative = inside the skin); its minimum can "
+               "fall in the settling window or between samples")
+    out.append("check suit_interference: after settling, every contact step (500 Hz) on the contact samples; it fails "
+               "where a point's depth into the skin exceeds the tissue layer under it (thigh 38, calf 54, shin front "
+               "9.8 mm) and names the point deepest RELATIVE to its layer; 'deepest' is the largest depth in mm, wherever")
     out.append(f"settling: the first {SETTLE_S} s (contact ramp-in, the cuff settling on its bushing) is not wear")
     return out
 
@@ -147,6 +153,7 @@ class SuitDriver:
         self.softened: dict = {}  # part -> contact steps where the patch was softened for stability
         self.softened_late: dict = {}  # the same, after SETTLE_S only (the interference check)
         self.deep: dict = {}  # part -> deepest overlap after SETTLE_S, as a fraction of the tissue layer (check())
+        self.deepest: dict = {}  # part -> largest overlap after SETTLE_S in metres, whatever the layer (check())
         self.cp = {pid: 0.0 for pid in self.parts}
         foam = self.skin.get("foam")
         if foam:
@@ -322,6 +329,9 @@ class SuitDriver:
                 if d.time >= SETTLE_S:
                     eps_all = depth / h
                     i = int(np.argmax(eps_all))
+                    j = int(np.argmax(depth))
+                    if depth[j] > self.deepest.get(pid, {}).get("depth", 0.0):
+                        self.deepest[pid] = {"depth": float(depth[j]), "t": float(d.time), "segment": seg}
                     if eps_all[i] > self.deep.get(pid, {}).get("ratio", 0.0):
                         self.deep[pid] = {"ratio": float(eps_all[i]), "depth": float(depth[i]), "layer": float(h[i]),
                                           "t": float(d.time), "segment": seg}
@@ -351,6 +361,10 @@ class SuitDriver:
                 v = self.deep.get(pid)
                 m = (f"{pid} {v['depth'] * 1e3:.0f} mm into the {v['segment'].split('_')[0]} at t = {v['t']:.2f} s "
                      f"(tissue layer {v['layer'] * 1e3:.1f} mm)") if v else pid
+                dd = self.deepest.get(pid)
+                if dd and v and dd["depth"] > v["depth"] + 5e-4:
+                    m += (f", deepest {dd['depth'] * 1e3:.0f} mm into the {dd['segment'].split('_')[0]} "
+                          f"at t = {dd['t']:.2f} s")
                 if pid in self.softened_late:
                     m += f", contact saturated in {self.softened_late[pid]} contact steps"
                 msgs.append(m)
@@ -359,6 +373,7 @@ class SuitDriver:
                               + f" (after the {SETTLE_S:g} s settling window)",
                     "parts": [{"part": pid, **({k: self.deep[pid][k] for k in ("depth", "t", "segment", "layer")}
                                                if pid in self.deep else {}),
+                               **({"deepest": self.deepest[pid]} if pid in self.deepest else {}),
                                "saturated_steps": self.softened_late.get(pid, 0)} for pid in parts]}
         worst = max(self.deep.items(), key=lambda kv: kv[1]["ratio"], default=None)
         return {"name": "suit_interference", "status": "pass",

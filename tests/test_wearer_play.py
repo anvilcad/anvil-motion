@@ -309,3 +309,4 @@ def test_a_suit_driven_into_the_leg_fails_the_run(stiffness):
     assert r["status"] == "failed_checks" and ch["status"] == "fail", ch
     pack = next(p for p in ch["parts"] if p["part"] == "pack")
     assert pack["depth"] > pack["layer"] and 2.0 < pack["t"] < 3.0
+    assert pack["deepest"]["depth"] >= pack["depth"]
