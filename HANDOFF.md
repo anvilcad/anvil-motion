@@ -5,6 +5,8 @@
 CR-motion-4 (docs/CR-motion-4.md, accepted by manager-18 at 3b43323; rev 1 trial2's answers, rev 2 no foam).
 Bogdan's goal: a good human body in anvil that the exosuit is fitted on and tested with, everything playable.
 
+**PAUSED 2026-12-09 on Bogdan's stop order** ("tell the suit suite and anvil team and all adjacent to stop for now", relayed by manager-23; the warrant check got a Discord 429, so it is unverified). Nothing in flight: all work committed and deployed at b58757f. Since then the contact foundation (kw/kt, pressure-depth table by body patch) has been in `wearer export`, there are torso rows (chest_sternum 17.9 mm is manubrium, chest_pectoral 24 mm from Hsu 2020, an upper bound; back_scapular has no source), and `wearer impact` (thorax.py, Lobdell lumped model) has landed. Do not resume until Bogdan says so. Next on resume: re-measure the suited real-time factor at normal load (SDF grid if < 1x); suit-torso-7a's crusher stays in their calc/ until a second use.
+
 | Milestone | State |
 |---|---|
 | M1 body | **Done, accepted.** `anvil_motion.wearer`: 20 segments, 41 coordinates, ANSUR II p5/p50/p95 profiles (or measured columns), de Leva masses (female table by `sex`), gait2392 knee coupling and foot axes, ellipse lofts, shoe, 27 mount sites, rest pose (arms clear the hips). RPCs wearer.profiles/get/set, drag on wearer.<seg>. |
