@@ -24,3 +24,8 @@ install:
 commands:
   anvil-motion:
     linux: .venv/bin/anvil-motion
+
+dependencies:
+  - ffmpeg
+  - python
+  - uv
